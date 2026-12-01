@@ -56,8 +56,8 @@ export async function routeTabIfMatched(tab: chrome.tabs.Tab): Promise<boolean> 
     title: rule.groupTitle,
   });
 
-  if (existingGroups.length > 0) {
-    const targetGroup = existingGroups[0];
+  const targetGroup = existingGroups[0];
+  if (targetGroup) {
     if (tab.groupId !== targetGroup.id) {
       await chrome.tabs.group({
         tabIds: [tab.id],

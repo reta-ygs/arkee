@@ -70,21 +70,21 @@ describe('buildPaletteItems', () => {
     const items = buildPaletteItems(sampleState, '> tidy');
     expect(items.length).toBeGreaterThan(0);
     expect(items.every((i) => i.kind === 'action')).toBe(true);
-    expect(items[0].actionId).toBe('tidy-tabs');
+    expect(items[0]?.actionId).toBe('tidy-tabs');
   });
 
   it('filters open tabs only with @ prefix', () => {
     const items = buildPaletteItems(sampleState, '@ linear');
     expect(items).toHaveLength(1);
-    expect(items[0].kind).toBe('tab');
-    expect(items[0].tabId).toBe(11);
+    expect(items[0]?.kind).toBe('tab');
+    expect(items[0]?.tabId).toBe(11);
   });
 
   it('filters archived tabs only with # prefix', () => {
     const items = buildPaletteItems(sampleState, '# wxt');
     expect(items).toHaveLength(1);
-    expect(items[0].kind).toBe('archive');
-    expect(items[0].archiveId).toBe('arc-1');
+    expect(items[0]?.kind).toBe('archive');
+    expect(items[0]?.archiveId).toBe('arc-1');
   });
 
   it('offers direct URL open or Google search fallback in default mode', () => {

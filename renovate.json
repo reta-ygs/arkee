@@ -9,8 +9,7 @@
     "at any time"
   ],
   "minimumReleaseAge": "1 day",
-  "prHourlyLimit": 0,
-  "prConcurrentLimit": 0,
+  "prConcurrentLimit": 3,
   "dependencyDashboard": true,
   "labels": [
     "dependencies"
@@ -22,6 +21,35 @@
         "major"
       ],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Group non-major devDependency updates",
+      "matchDepTypes": [
+        "devDependencies"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "devDependencies (non-major)"
+    },
+    {
+      "description": "Keep 0.x minor updates separate as they may include breaking changes",
+      "matchDepTypes": [
+        "devDependencies"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "matchCurrentVersion": "/^0\\./",
+      "groupName": null
+    },
+    {
+      "description": "Group GitHub Actions updates",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions"
     }
   ]
 }

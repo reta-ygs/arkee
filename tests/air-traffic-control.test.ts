@@ -107,11 +107,15 @@ describe('matchAtcRule ReDoS resistance', () => {
 
   it('never runs unsafe regex rules', () => {
     const url = `https://${'a'.repeat(MAX_ATC_URL_LENGTH - 8)}`;
+    const nestedRepeat = ['(a+)', '+z'].join('');
     const start = performance.now();
-    expect(
-      matchAtcRule(url, [rule('(a+)+z', 'regex'), rule('.*a.*z', 'regex')]),
-    ).toBeNull();
+    expect(matchAtcRule(url, [rule(nestedRepeat, 'regex')])).toBeNull();
     expect(performance.now() - start).toBeLessThan(100);
+    // Use URLs that would match if the unsafe rules were executed.
+    expect(
+      matchAtcRule('https://example.com/aaaz', [rule(nestedRepeat, 'regex')]),
+    ).toBeNull();
+    expect(matchAtcRule('https://example.com/a/z', [rule('.*a.*z', 'regex')])).toBeNull();
   });
 });
 
@@ -121,8 +125,13 @@ describe('getUnsafeAtcRegexReason', () => {
     '^https://github\\.com/.*/pull/.*',
     'github\\.com/.*/pull',
     '^https://(www\\.)?example\\.com/',
+    '^https://([a-z]+\\.)?example\\.com/',
     '^https://\\d{1,3}\\.\\d{1,3}/',
+    '^https://\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}/',
     '^https://(?:docs|api)\\.example\\.com/',
+    '^https://example\\.com/(ab){20}z',
+    '^https://a/.*/.*/x|^https://b/.*/.*/y',
+    '^https://example\\.com/[\\]]+x',
     '[(+*]+x',
   ])('accepts %s', (pattern) => {
     expect(getUnsafeAtcRegexReason(pattern)).toBeNull();
@@ -132,7 +141,16 @@ describe('getUnsafeAtcRegexReason', () => {
     '(a+)+z',
     '^(\\w*)*$',
     '^(a|aa)+$',
+    '^https://example\\.com/((a|aa))+z',
     '^(?:a{1,5})+$',
+    '^https://example\\.com/(a+){20}z',
+    '^https://example\\.com/(a|aa){20}z',
+    '^https://example\\.com/(a+){2,5}z',
+    '^https://example\\.com/[^](a+)+z',
+    '^[^]*a*a*a*z',
+    '^foo|.*a.*z',
+    `^https://${'(a|aa)'.repeat(9)}z$`,
+    '^https://a{0,10}a{0,10}a{0,10}z',
     '(a)\\1',
     '(?<x>a)\\k<x>',
     '.*a.*z',

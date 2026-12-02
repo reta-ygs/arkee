@@ -7,6 +7,7 @@ export const MAX_ATC_URL_LENGTH = 2048;
 // work by the URL length, so the worst case grows like length^degree.
 const MAX_ATC_REGEX_DEGREE = 2;
 const LARGE_BOUNDED_REPEAT = 16;
+const MAX_ATC_REGEX_BRANCH_FACTOR = 256;
 
 // Walks the URL once, backtracking only to the most recent `*`, so the work is
 // bounded by pattern length × URL length regardless of how many wildcards exist.
@@ -40,24 +41,55 @@ export function matchGlob(pattern: string, input: string): boolean {
 interface GroupState {
   hasVariableRepeat: boolean;
   hasAlternation: boolean;
+  branchDegree: number;
+  maxDegree: number;
+  branchProduct: number;
+  maxBranchProduct: number;
+  totalBranchFactor: number;
+  anchored: boolean;
+  atBranchStart: boolean;
+}
+
+function createGroupState(): GroupState {
+  return {
+    hasVariableRepeat: false,
+    hasAlternation: false,
+    branchDegree: 0,
+    maxDegree: 0,
+    branchProduct: 1,
+    maxBranchProduct: 1,
+    totalBranchFactor: 0,
+    anchored: false,
+    atBranchStart: true,
+  };
 }
 
 function readQuantifier(
   pattern: string,
   index: number,
-): { length: number; unbounded: boolean; variable: boolean } | null {
+): {
+  length: number;
+  unbounded: boolean;
+  variable: boolean;
+  repeats: boolean;
+  choices: number;
+} | null {
   const ch = pattern[index];
   let length = 0;
   let unbounded = false;
   let variable = false;
+  let repeats = false;
+  let choices = 1;
 
   if (ch === '*' || ch === '+') {
     length = 1;
     unbounded = true;
     variable = true;
+    repeats = true;
   } else if (ch === '?') {
     length = 1;
     variable = true;
+    choices = 2;
   } else if (ch === '{') {
     const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(index));
     if (!m) return null;
@@ -65,15 +97,22 @@ function readQuantifier(
     const min = Number(m[1]);
     if (m[2] !== undefined) {
       const max = m[3] === '' ? Number.POSITIVE_INFINITY : Number(m[3]);
+      if (max < min) return null;
       variable = max > min;
+      repeats = max > 1;
       unbounded = max - min > LARGE_BOUNDED_REPEAT;
+      if (variable && !unbounded) {
+        choices = max - min + 1;
+      }
+    } else {
+      repeats = min > 1;
     }
   } else {
     return null;
   }
 
   if (pattern[index + length] === '?') length++;
-  return { length, unbounded, variable };
+  return { length, unbounded, variable, repeats, choices };
 }
 
 /**
@@ -81,9 +120,8 @@ function readQuantifier(
  * website-controlled URL, or null if the pattern is considered safe to run.
  */
 export function getUnsafeAtcRegexReason(pattern: string): string | null {
-  const stack: GroupState[] = [{ hasVariableRepeat: false, hasAlternation: false }];
+  const stack: GroupState[] = [createGroupState()];
   let lastAtom: GroupState | null = null;
-  let degree = pattern.startsWith('^') ? 0 : 1;
   let i = 0;
 
   while (i < pattern.length) {
@@ -95,6 +133,7 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
       if (/[1-9]/.test(next) || (next === 'k' && pattern[i + 2] === '<')) {
         return '後方参照（\\1 など）は使用できません。';
       }
+      current.atBranchStart = false;
       lastAtom = null;
       i += 2;
       continue;
@@ -103,17 +142,18 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
     if (ch === '[') {
       let j = i + 1;
       if (pattern[j] === '^') j++;
-      if (pattern[j] === ']') j++;
       while (j < pattern.length && pattern[j] !== ']') {
         j += pattern[j] === '\\' ? 2 : 1;
       }
+      current.atBranchStart = false;
       lastAtom = null;
       i = j + 1;
       continue;
     }
 
     if (ch === '(') {
-      stack.push({ hasVariableRepeat: false, hasAlternation: false });
+      current.atBranchStart = false;
+      stack.push(createGroupState());
       lastAtom = null;
       i++;
       if (pattern[i] === '?') {
@@ -128,6 +168,13 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
       const closed = stack.pop() as GroupState;
       const parent = stack[stack.length - 1];
       parent.hasVariableRepeat ||= closed.hasVariableRepeat;
+      parent.hasAlternation ||= closed.hasAlternation;
+      parent.branchDegree += Math.max(closed.maxDegree, closed.branchDegree);
+      const closedBranchFactor = closed.totalBranchFactor + closed.branchProduct;
+      parent.branchProduct = Math.min(
+        MAX_ATC_REGEX_BRANCH_FACTOR + 1,
+        parent.branchProduct * closedBranchFactor,
+      );
       lastAtom = closed;
       i++;
       continue;
@@ -135,6 +182,34 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
 
     if (ch === '|') {
       current.hasAlternation = true;
+      const effectiveDegree =
+        current.branchDegree + (stack.length === 1 && !current.anchored ? 1 : 0);
+      current.maxDegree = Math.max(current.maxDegree, effectiveDegree);
+      current.branchDegree = 0;
+      if (stack.length === 1) {
+        current.maxBranchProduct = Math.max(
+          current.maxBranchProduct,
+          current.branchProduct,
+        );
+      } else {
+        current.totalBranchFactor = Math.min(
+          MAX_ATC_REGEX_BRANCH_FACTOR + 1,
+          current.totalBranchFactor + current.branchProduct,
+        );
+      }
+      current.branchProduct = 1;
+      current.anchored = false;
+      current.atBranchStart = true;
+      lastAtom = null;
+      i++;
+      continue;
+    }
+
+    if (ch === '^') {
+      if (stack.length === 1 && current.atBranchStart) {
+        current.anchored = true;
+      }
+      current.atBranchStart = false;
       lastAtom = null;
       i++;
       continue;
@@ -143,25 +218,43 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
     const quantifier = readQuantifier(pattern, i);
     if (quantifier) {
       if (
-        quantifier.unbounded &&
+        quantifier.repeats &&
         lastAtom &&
         (lastAtom.hasVariableRepeat || lastAtom.hasAlternation)
       ) {
         return '繰り返し内に繰り返しや | を含むグループ（例: "(a+)+"）は使用できません。';
       }
       if (quantifier.variable) current.hasVariableRepeat = true;
-      if (quantifier.unbounded) degree++;
+      if (quantifier.unbounded) {
+        current.branchDegree++;
+      } else if (quantifier.choices > 1) {
+        current.branchProduct = Math.min(
+          MAX_ATC_REGEX_BRANCH_FACTOR + 1,
+          current.branchProduct * quantifier.choices,
+        );
+      }
+      current.atBranchStart = false;
       lastAtom = null;
       i += quantifier.length;
       continue;
     }
 
+    current.atBranchStart = false;
     lastAtom = null;
     i++;
   }
 
-  if (degree > MAX_ATC_REGEX_DEGREE) {
+  const root = stack[0];
+  const finalDegree = Math.max(
+    root.maxDegree,
+    root.branchDegree + (root.anchored ? 0 : 1),
+  );
+  if (finalDegree > MAX_ATC_REGEX_DEGREE) {
     return '"*" / "+" / "{n,}" が多すぎます。先頭が "^" なら 2 個まで、それ以外は 1 個までにしてください。';
+  }
+  const finalBranchProduct = Math.max(root.maxBranchProduct, root.branchProduct);
+  if (finalBranchProduct > MAX_ATC_REGEX_BRANCH_FACTOR) {
+    return '選択（|）や可変長繰り返し（? / {n,m}）の組み合わせが多すぎます。';
   }
   return null;
 }

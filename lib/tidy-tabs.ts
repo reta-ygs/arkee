@@ -41,6 +41,10 @@ function makeBuiltInLanguageOptions(outputLanguage: string): BuiltInLanguageMode
 
 const VALID_COLORS = new Set<string>(TAB_GROUP_COLORS);
 
+function getGroupColor(index: number): TabGroupColor {
+  return TAB_GROUP_COLORS[index % TAB_GROUP_COLORS.length] ?? 'grey';
+}
+
 const SYSTEM_PROMPT = `You organize browser tabs into concise Chrome Tab Groups.
 Return ONLY valid JSON matching this schema:
 {"groups":[{"title":"Short Group Name (1-2 words)","color":"blue|red|yellow|green|pink|purple|cyan|orange|grey","tabIds":[1,2]}]}
@@ -110,7 +114,7 @@ export function parseTidyJson(
     const color: TabGroupColor =
       typeof g.color === 'string' && VALID_COLORS.has(g.color)
         ? (g.color as TabGroupColor)
-        : TAB_GROUP_COLORS[suggestions.length % TAB_GROUP_COLORS.length];
+        : getGroupColor(suggestions.length);
 
     const ids: number[] = [];
     for (const rawId of g.tabIds) {
@@ -141,7 +145,9 @@ export function buildDomainFallbackGroups(
       const host = new URL(tab.url).hostname.replace(/^www\./, '');
       const parts = host.split('.');
       const core = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
-      label = core.charAt(0).toUpperCase() + core.slice(1);
+      if (core) {
+        label = core.charAt(0).toUpperCase() + core.slice(1);
+      }
     } catch {
       continue;
     }
@@ -157,7 +163,7 @@ export function buildDomainFallbackGroups(
     if (tabIds.length >= minTabsPerGroup) {
       results.push({
         title,
-        color: TAB_GROUP_COLORS[colorIndex % TAB_GROUP_COLORS.length],
+        color: getGroupColor(colorIndex),
         tabIds,
       });
       colorIndex++;

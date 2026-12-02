@@ -21,8 +21,8 @@ describe('parseTidyJson', () => {
       color: 'purple',
       tabIds: [1, 2],
     });
-    expect(parsed[1].title).toBe('Overlap');
-    expect(parsed[1].tabIds).toEqual([4, 5]);
+    expect(parsed[1]?.title).toBe('Overlap');
+    expect(parsed[1]?.tabIds).toEqual([4, 5]);
   });
 });
 
@@ -37,8 +37,8 @@ describe('buildDomainFallbackGroups', () => {
       2,
     );
     expect(groups).toHaveLength(1);
-    expect(groups[0].title).toBe('Github');
-    expect(groups[0].tabIds).toEqual([1, 2]);
+    expect(groups[0]?.title).toBe('Github');
+    expect(groups[0]?.tabIds).toEqual([1, 2]);
   });
 });
 

@@ -123,7 +123,7 @@ function waitForNavigationCommit(
       resolve();
     };
 
-    const onUpdated = (updatedId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
+    const onUpdated = (updatedId: number, changeInfo: chrome.tabs.OnUpdatedInfo) => {
       if (updatedId !== tabId) return;
       if (changeInfo.url === targetUrl || changeInfo.status === 'complete') {
         finish();

@@ -120,13 +120,14 @@ function readQuantifier(
  * website-controlled URL, or null if the pattern is considered safe to run.
  */
 export function getUnsafeAtcRegexReason(pattern: string): string | null {
-  const stack: GroupState[] = [createGroupState()];
+  const root = createGroupState();
+  const stack: GroupState[] = [root];
   let lastAtom: GroupState | null = null;
   let i = 0;
 
   while (i < pattern.length) {
     const ch = pattern[i];
-    const current = stack[stack.length - 1];
+    const current = stack[stack.length - 1] ?? root;
 
     if (ch === '\\') {
       const next = pattern[i + 1] ?? '';
@@ -165,8 +166,9 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
 
     if (ch === ')') {
       if (stack.length === 1) return null;
-      const closed = stack.pop() as GroupState;
-      const parent = stack[stack.length - 1];
+      const closed = stack.pop();
+      if (!closed) return null;
+      const parent = stack[stack.length - 1] ?? root;
       parent.hasVariableRepeat ||= closed.hasVariableRepeat;
       parent.hasAlternation ||= closed.hasAlternation;
       parent.branchDegree += Math.max(closed.maxDegree, closed.branchDegree);
@@ -244,7 +246,6 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
     i++;
   }
 
-  const root = stack[0];
   const finalDegree = Math.max(
     root.maxDegree,
     root.branchDegree + (root.anchored ? 0 : 1),

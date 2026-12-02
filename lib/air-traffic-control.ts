@@ -4,10 +4,14 @@ import type { AtcRule } from './types';
 export const MAX_ATC_URL_LENGTH = 2048;
 
 // Each unbounded quantifier (and an unanchored start) multiplies the backtracking
-// work by the URL length, so the worst case grows like length^degree.
+// work by the URL length, so the worst case grows like branchProduct * length^degree.
 const MAX_ATC_REGEX_DEGREE = 2;
 const LARGE_BOUNDED_REPEAT = 16;
 const MAX_ATC_REGEX_BRANCH_FACTOR = 256;
+const MAX_ATC_REGEX_WORK_BUDGET = 4 * MAX_ATC_URL_LENGTH ** MAX_ATC_REGEX_DEGREE;
+
+const QUANTIFIER_BRACE_RE = /\{(\d+)(,(\d*))?\}/y;
+const GROUP_PREFIX_RE = /\?(?:[:=!]|<[=!]|<[^<>]*>)/y;
 
 // Walks the URL once, backtracking only to the most recent `*`, so the work is
 // bounded by pattern length × URL length regardless of how many wildcards exist.
@@ -45,6 +49,7 @@ interface GroupState {
   maxDegree: number;
   branchProduct: number;
   maxBranchProduct: number;
+  maxWork: number;
   totalBranchFactor: number;
   anchored: boolean;
   atBranchStart: boolean;
@@ -58,6 +63,7 @@ function createGroupState(): GroupState {
     maxDegree: 0,
     branchProduct: 1,
     maxBranchProduct: 1,
+    maxWork: 1,
     totalBranchFactor: 0,
     anchored: false,
     atBranchStart: true,
@@ -91,7 +97,8 @@ function readQuantifier(
     variable = true;
     choices = 2;
   } else if (ch === '{') {
-    const m = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(index));
+    QUANTIFIER_BRACE_RE.lastIndex = index;
+    const m = QUANTIFIER_BRACE_RE.exec(pattern);
     if (!m) return null;
     length = m[0].length;
     const min = Number(m[1]);
@@ -158,7 +165,8 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
       lastAtom = null;
       i++;
       if (pattern[i] === '?') {
-        const m = /^\?(?:[:=!]|<[=!]|<[^>]*>)/.exec(pattern.slice(i));
+        GROUP_PREFIX_RE.lastIndex = i;
+        const m = GROUP_PREFIX_RE.exec(pattern);
         i += m ? m[0].length : 1;
       }
       continue;
@@ -192,6 +200,10 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
         current.maxBranchProduct = Math.max(
           current.maxBranchProduct,
           current.branchProduct,
+        );
+        current.maxWork = Math.max(
+          current.maxWork,
+          current.branchProduct * MAX_ATC_URL_LENGTH ** effectiveDegree,
         );
       } else {
         current.totalBranchFactor = Math.min(
@@ -246,16 +258,21 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
     i++;
   }
 
-  const finalDegree = Math.max(
-    root.maxDegree,
-    root.branchDegree + (root.anchored ? 0 : 1),
-  );
+  const lastBranchDegree = root.branchDegree + (root.anchored ? 0 : 1);
+  const finalDegree = Math.max(root.maxDegree, lastBranchDegree);
   if (finalDegree > MAX_ATC_REGEX_DEGREE) {
     return '"*" / "+" / "{n,}" が多すぎます。先頭が "^" なら 2 個まで、それ以外は 1 個までにしてください。';
   }
   const finalBranchProduct = Math.max(root.maxBranchProduct, root.branchProduct);
   if (finalBranchProduct > MAX_ATC_REGEX_BRANCH_FACTOR) {
     return '選択（|）や可変長繰り返し（? / {n,m}）の組み合わせが多すぎます。';
+  }
+  const finalWork = Math.max(
+    root.maxWork,
+    root.branchProduct * MAX_ATC_URL_LENGTH ** lastBranchDegree,
+  );
+  if (finalWork > MAX_ATC_REGEX_WORK_BUDGET) {
+    return '繰り返しと選択（| / ? / {n,m}）の組み合わせによる探索量が多すぎます。';
   }
   return null;
 }

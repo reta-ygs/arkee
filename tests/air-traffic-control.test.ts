@@ -129,6 +129,7 @@ describe('getUnsafeAtcRegexReason', () => {
     '^https://\\d{1,3}\\.\\d{1,3}/',
     '^https://\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}/',
     '^https://(?:docs|api)\\.example\\.com/',
+    '^https://(www\\.)?(docs|api)\\.github\\.com/.*/pull/.*',
     '^https://example\\.com/(ab){20}z',
     '^https://a/.*/.*/x|^https://b/.*/.*/y',
     '^https://example\\.com/[\\]]+x',
@@ -151,6 +152,7 @@ describe('getUnsafeAtcRegexReason', () => {
     '^foo|.*a.*z',
     `^https://${'(a|aa)'.repeat(9)}z$`,
     '^https://a{0,10}a{0,10}a{0,10}z',
+    '^https://example\\.com/a?a?a?a?a?a?a?a?a*a*z',
     '(a)\\1',
     '(?<x>a)\\k<x>',
     '.*a.*z',
@@ -158,5 +160,11 @@ describe('getUnsafeAtcRegexReason', () => {
     '^https://a{1,100}b{1,100}c{1,100}',
   ])('rejects %s', (pattern) => {
     expect(getUnsafeAtcRegexReason(pattern)).not.toBeNull();
+  });
+
+  it('scans pathological group prefixes in linear time', () => {
+    const start = performance.now();
+    getUnsafeAtcRegexReason('(?<'.repeat(5_000));
+    expect(performance.now() - start).toBeLessThan(100);
   });
 });

@@ -117,6 +117,32 @@ describe('matchAtcRule ReDoS resistance', () => {
     ).toBeNull();
     expect(matchAtcRule('https://example.com/a/z', [rule('.*a.*z', 'regex')])).toBeNull();
   });
+
+  it('skips regex rules with large fixed repeats after wildcards on near-limit URLs', () => {
+    const pattern = '^https://example\\.com/a*a*a{1000}z';
+    const prefix = 'https://example.com/';
+    const nonMatchingUrl = `${prefix}${'a'.repeat(MAX_ATC_URL_LENGTH - prefix.length - 1)}!`;
+    const start = performance.now();
+    expect(matchAtcRule(nonMatchingUrl, [rule(pattern, 'regex')])).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+    // Also verify a matching URL is skipped rather than executed.
+    expect(
+      matchAtcRule(`${prefix}${'a'.repeat(1000)}z`, [rule(pattern, 'regex')]),
+    ).toBeNull();
+  });
+
+  it('skips regex rules whose top-level alternatives exceed the work budget', () => {
+    const pattern = Array.from(
+      { length: 5 },
+      (_, i) => `^https://example\\.com/${i}a*a*z`,
+    ).join('|');
+    const prefix = 'https://example.com/0';
+    const nonMatchingUrl = `${prefix}${'a'.repeat(MAX_ATC_URL_LENGTH - prefix.length - 1)}!`;
+    const start = performance.now();
+    expect(matchAtcRule(nonMatchingUrl, [rule(pattern, 'regex')])).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+    expect(matchAtcRule(`${prefix}az`, [rule(pattern, 'regex')])).toBeNull();
+  });
 });
 
 describe('getUnsafeAtcRegexReason', () => {
@@ -131,6 +157,7 @@ describe('getUnsafeAtcRegexReason', () => {
     '^https://(?:docs|api)\\.example\\.com/',
     '^https://(www\\.)?(docs|api)\\.github\\.com/.*/pull/.*',
     '^https://example\\.com/(ab){20}z',
+    '^https://example\\.com/\\d{4}/.*',
     '^https://a/.*/.*/x|^https://b/.*/.*/y',
     '^https://example\\.com/[\\]]+x',
     '[(+*]+x',
@@ -153,6 +180,10 @@ describe('getUnsafeAtcRegexReason', () => {
     `^https://${'(a|aa)'.repeat(9)}z$`,
     '^https://a{0,10}a{0,10}a{0,10}z',
     '^https://example\\.com/a?a?a?a?a?a?a?a?a*a*z',
+    '^https://example\\.com/a*a*a{1000}z',
+    '^https://example\\.com/a*a*(a{10}){100}z',
+    '^https://example\\.com/a*a*a{1000,1001}z',
+    Array.from({ length: 5 }, (_, i) => `^https://example\\.com/${i}a*a*z`).join('|'),
     '(a)\\1',
     '(?<x>a)\\k<x>',
     '.*a.*z',

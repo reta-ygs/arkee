@@ -49,7 +49,9 @@ interface GroupState {
   maxDegree: number;
   branchProduct: number;
   maxBranchProduct: number;
-  maxWork: number;
+  branchStepCost: number;
+  maxStepCost: number;
+  totalWork: number;
   totalBranchFactor: number;
   anchored: boolean;
   atBranchStart: boolean;
@@ -63,7 +65,9 @@ function createGroupState(): GroupState {
     maxDegree: 0,
     branchProduct: 1,
     maxBranchProduct: 1,
-    maxWork: 1,
+    branchStepCost: 1,
+    maxStepCost: 1,
+    totalWork: 0,
     totalBranchFactor: 0,
     anchored: false,
     atBranchStart: true,
@@ -79,6 +83,7 @@ function readQuantifier(
   variable: boolean;
   repeats: boolean;
   choices: number;
+  min: number;
 } | null {
   const ch = pattern[index];
   let length = 0;
@@ -86,12 +91,14 @@ function readQuantifier(
   let variable = false;
   let repeats = false;
   let choices = 1;
+  let min = 0;
 
   if (ch === '*' || ch === '+') {
     length = 1;
     unbounded = true;
     variable = true;
     repeats = true;
+    min = ch === '+' ? 1 : 0;
   } else if (ch === '?') {
     length = 1;
     variable = true;
@@ -101,7 +108,7 @@ function readQuantifier(
     const m = QUANTIFIER_BRACE_RE.exec(pattern);
     if (!m) return null;
     length = m[0].length;
-    const min = Number(m[1]);
+    min = Number(m[1]);
     if (m[2] !== undefined) {
       const max = m[3] === '' ? Number.POSITIVE_INFINITY : Number(m[3]);
       if (max < min) return null;
@@ -119,7 +126,7 @@ function readQuantifier(
   }
 
   if (pattern[index + length] === '?') length++;
-  return { length, unbounded, variable, repeats, choices };
+  return { length, unbounded, variable, repeats, choices, min };
 }
 
 /**
@@ -185,6 +192,11 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
         MAX_ATC_REGEX_BRANCH_FACTOR + 1,
         parent.branchProduct * closedBranchFactor,
       );
+      const closedStepCost = Math.max(closed.maxStepCost, closed.branchStepCost);
+      parent.branchStepCost = Math.min(
+        MAX_ATC_REGEX_WORK_BUDGET + 1,
+        parent.branchStepCost + closedStepCost - 1,
+      );
       lastAtom = closed;
       i++;
       continue;
@@ -201,17 +213,23 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
           current.maxBranchProduct,
           current.branchProduct,
         );
-        current.maxWork = Math.max(
-          current.maxWork,
-          current.branchProduct * MAX_ATC_URL_LENGTH ** effectiveDegree,
+        const branchWork =
+          current.branchProduct *
+          current.branchStepCost *
+          MAX_ATC_URL_LENGTH ** effectiveDegree;
+        current.totalWork = Math.min(
+          MAX_ATC_REGEX_WORK_BUDGET + 1,
+          current.totalWork + branchWork,
         );
       } else {
         current.totalBranchFactor = Math.min(
           MAX_ATC_REGEX_BRANCH_FACTOR + 1,
           current.totalBranchFactor + current.branchProduct,
         );
+        current.maxStepCost = Math.max(current.maxStepCost, current.branchStepCost);
       }
       current.branchProduct = 1;
+      current.branchStepCost = 1;
       current.anchored = false;
       current.atBranchStart = true;
       lastAtom = null;
@@ -247,6 +265,15 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
           current.branchProduct * quantifier.choices,
         );
       }
+      if (quantifier.min > 1) {
+        const atomStepCost = lastAtom
+          ? Math.max(lastAtom.maxStepCost, lastAtom.branchStepCost)
+          : 1;
+        current.branchStepCost = Math.min(
+          MAX_ATC_REGEX_WORK_BUDGET + 1,
+          current.branchStepCost + atomStepCost * (quantifier.min - 1),
+        );
+      }
       current.atBranchStart = false;
       lastAtom = null;
       i += quantifier.length;
@@ -267,10 +294,9 @@ export function getUnsafeAtcRegexReason(pattern: string): string | null {
   if (finalBranchProduct > MAX_ATC_REGEX_BRANCH_FACTOR) {
     return '選択（|）や可変長繰り返し（? / {n,m}）の組み合わせが多すぎます。';
   }
-  const finalWork = Math.max(
-    root.maxWork,
-    root.branchProduct * MAX_ATC_URL_LENGTH ** lastBranchDegree,
-  );
+  const lastBranchWork =
+    root.branchProduct * root.branchStepCost * MAX_ATC_URL_LENGTH ** lastBranchDegree;
+  const finalWork = root.totalWork + lastBranchWork;
   if (finalWork > MAX_ATC_REGEX_WORK_BUDGET) {
     return '繰り返しと選択（| / ? / {n,m}）の組み合わせによる探索量が多すぎます。';
   }

@@ -98,6 +98,24 @@ export async function appendArchivedTabs(newItems: ArchivedTab[]): Promise<void>
   );
 }
 
+export async function removeArchivedTabIds(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const idSet = new Set(ids);
+  await enqueue(
+    () => archiveQueue,
+    (next) => {
+      archiveQueue = next;
+    },
+    async () => {
+      const existing = await getArchivedTabs();
+      const filtered = existing.filter((item) => !idSet.has(item.id));
+      if (filtered.length !== existing.length) {
+        await chrome.storage.local.set({ [KEYS.ARCHIVE]: filtered });
+      }
+    },
+  );
+}
+
 export async function getGroupHomes(): Promise<GroupHomeRecord[]> {
   const result = await chrome.storage.local.get(KEYS.GROUP_HOMES);
   return (result[KEYS.GROUP_HOMES] as GroupHomeRecord[] | undefined) ?? [];

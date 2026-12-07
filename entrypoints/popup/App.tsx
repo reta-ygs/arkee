@@ -319,6 +319,8 @@ export default function App() {
         showStatus(
           `GitHub タブ ${res.groupedTabs} 件を ${res.groupsTouched} リポジトリにまとめました`,
         );
+      } else if (res.groupsTouched > 0) {
+        showStatus(`${res.groupsTouched} リポジトリのグループタイトルを更新しました`);
       } else {
         showStatus('整理対象の GitHub タブはありませんでした', 'info');
       }

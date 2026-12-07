@@ -188,6 +188,10 @@ export default function App() {
         setGithubStatus(
           `${res.groupedTabs} タブを ${res.groupsTouched} リポジトリのグループにまとめました`,
         );
+      } else if (res.groupsTouched > 0) {
+        setGithubStatus(
+          `${res.groupsTouched} リポジトリのグループタイトルを更新しました`,
+        );
       } else {
         setGithubStatus('整理対象の GitHub タブはありませんでした');
       }

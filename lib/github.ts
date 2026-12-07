@@ -8,6 +8,7 @@ import {
   MAX_ARCHIVE_ITEMS,
   markGitHubRouted,
   markGitHubRoutedBatch,
+  removeArchivedTabIds,
   removeTabActivity,
   setGitHubRepoGroupId,
 } from './storage';
@@ -522,12 +523,27 @@ export async function groupAllGitHubTabsByRepo(
         title,
       );
 
+      let titleUpdated = false;
+      if (existingGroupId != null) {
+        try {
+          const existingGroup = await chrome.tabGroups.get(existingGroupId);
+          if (existingGroup.title !== title) {
+            await chrome.tabGroups.update(existingGroupId, { title });
+            titleUpdated = true;
+          }
+        } catch {
+          // Ignore if group disappeared concurrently
+        }
+      }
+
       const tabsToMove =
         existingGroupId != null
           ? repoTabs.filter((t) => t.groupId !== existingGroupId)
           : repoTabs;
 
-      if (tabsToMove.length === 0) return 0;
+      if (tabsToMove.length === 0) {
+        return { moved: 0, touched: titleUpdated };
+      }
 
       const tabIds = tabsToMove.map((t) => t.id);
       if (existingGroupId != null) {
@@ -548,11 +564,11 @@ export async function groupAllGitHubTabsByRepo(
       }
 
       await markGitHubRoutedBatch(tabIds.map((tabId) => ({ tabId, repoKey })));
-      return tabIds.length;
+      return { moved: tabIds.length, touched: true };
     });
 
-    if (result > 0) {
-      groupedTabs += result;
+    if (result.touched) {
+      groupedTabs += result.moved;
       groupsTouched += 1;
     }
   }
@@ -719,6 +735,10 @@ export async function runGitHubCloseCheck(
     };
   }
 
+  if (settings.github.archiveBeforeClose) {
+    await appendArchivedTabs(validatedTabs.map((entry) => entry.archiveEntry));
+  }
+
   const removeResults = await Promise.allSettled(
     validatedTabs.map((entry) => chrome.tabs.remove(entry.tabId)),
   );
@@ -726,9 +746,12 @@ export async function runGitHubCloseCheck(
   const closedEntries = validatedTabs.filter(
     (_, index) => removeResults[index]?.status === 'fulfilled',
   );
+  const failedArchiveIds = validatedTabs
+    .filter((_, index) => removeResults[index]?.status === 'rejected')
+    .map((entry) => entry.archiveEntry.id);
 
-  if (settings.github.archiveBeforeClose && closedEntries.length > 0) {
-    await appendArchivedTabs(closedEntries.map((entry) => entry.archiveEntry));
+  if (settings.github.archiveBeforeClose && failedArchiveIds.length > 0) {
+    await removeArchivedTabIds(failedArchiveIds);
   }
 
   await Promise.all(

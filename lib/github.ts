@@ -1,5 +1,4 @@
 import {
-  appendArchivedTabs,
   clearGitHubRouted,
   getGitHubRepoGroupMap,
   getGitHubRoutedSet,
@@ -8,8 +7,9 @@ import {
   MAX_ARCHIVE_ITEMS,
   markGitHubRouted,
   markGitHubRoutedBatch,
-  removeArchivedTabIds,
+  mergeArchiveEntries,
   removeTabActivity,
+  runArchiveTransaction,
   setGitHubRepoGroupId,
 } from './storage';
 import type {
@@ -512,6 +512,7 @@ export async function groupAllGitHubTabsByRepo(
 
   let groupedTabs = 0;
   let groupsTouched = 0;
+  let renamedGroups = 0;
   const resolvedWindowId = targetWindowId;
 
   for (const [repoKey, { repo, tabs: repoTabs }] of tabsByRepo.entries()) {
@@ -542,7 +543,7 @@ export async function groupAllGitHubTabsByRepo(
           : repoTabs;
 
       if (tabsToMove.length === 0) {
-        return { moved: 0, touched: titleUpdated };
+        return { moved: 0, titleUpdated };
       }
 
       const tabIds = tabsToMove.map((t) => t.id);
@@ -564,16 +565,19 @@ export async function groupAllGitHubTabsByRepo(
       }
 
       await markGitHubRoutedBatch(tabIds.map((tabId) => ({ tabId, repoKey })));
-      return { moved: tabIds.length, touched: true };
+      return { moved: tabIds.length, titleUpdated };
     });
 
-    if (result.touched) {
+    if (result.moved > 0) {
       groupedTabs += result.moved;
       groupsTouched += 1;
     }
+    if (result.titleUpdated) {
+      renamedGroups += 1;
+    }
   }
 
-  return { ok: true, groupedTabs, groupsTouched };
+  return { ok: true, groupedTabs, groupsTouched, renamedGroups };
 }
 
 export async function runGitHubCloseCheck(
@@ -676,82 +680,109 @@ export async function runGitHubCloseCheck(
     };
   }
 
-  // Revalidate each tab after network checks to ensure it has not navigated,
-  // become active/pinned, or started a pending navigation.
-  const now = Date.now();
-  const validatedTabs: Array<{ tabId: number; archiveEntry: ArchivedTab }> = [];
+  // Revalidate, stage archive, remove tabs, and roll back any failed removals
+  // inside a single shared archive transaction so overlapping GitHub checks
+  // and Auto-Archive runs cannot race or displace each other's backups.
+  const closedEntries = await runArchiveTransaction(
+    async ({ readArchive, writeArchive }) => {
+      const now = Date.now();
+      const validatedTabs: Array<{ tabId: number; archiveEntry: ArchivedTab }> = [];
 
-  for (const target of candidateCloseTargets) {
-    if (settings.github.archiveBeforeClose && validatedTabs.length >= MAX_ARCHIVE_ITEMS) {
-      break;
-    }
+      for (const target of candidateCloseTargets) {
+        if (
+          settings.github.archiveBeforeClose &&
+          validatedTabs.length >= MAX_ARCHIVE_ITEMS
+        ) {
+          break;
+        }
 
-    let currentTab: chrome.tabs.Tab;
-    try {
-      currentTab = await chrome.tabs.get(target.tabId);
-    } catch {
-      continue;
-    }
+        let currentTab: chrome.tabs.Tab;
+        try {
+          currentTab = await chrome.tabs.get(target.tabId);
+        } catch {
+          continue;
+        }
 
-    if (
-      currentTab.id == null ||
-      currentTab.pinned ||
-      currentTab.pendingUrl ||
-      (settings.github.protectActiveTab && currentTab.active) ||
-      !currentTab.url
-    ) {
-      continue;
-    }
+        if (
+          currentTab.id == null ||
+          currentTab.pinned ||
+          currentTab.pendingUrl ||
+          (settings.github.protectActiveTab && currentTab.active) ||
+          !currentTab.url
+        ) {
+          continue;
+        }
 
-    const currentItem = parseGitHubItem(currentTab.url);
-    if (!currentItem || currentItem.canonicalUrl !== target.canonicalUrl) {
-      continue;
-    }
+        const currentItem = parseGitHubItem(currentTab.url);
+        if (!currentItem || currentItem.canonicalUrl !== target.canonicalUrl) {
+          continue;
+        }
 
-    const lastActiveAt =
-      activityMap[String(currentTab.id)] ??
-      (currentTab as chrome.tabs.Tab & { lastAccessed?: number }).lastAccessed ??
-      now;
+        const lastActiveAt =
+          activityMap[String(currentTab.id)] ??
+          (currentTab as chrome.tabs.Tab & { lastAccessed?: number }).lastAccessed ??
+          now;
 
-    validatedTabs.push({
-      tabId: currentTab.id,
-      archiveEntry: {
-        id: `${now}-${currentTab.id}-${Math.random().toString(36).slice(2, 7)}`,
-        url: currentTab.url,
-        title: currentTab.title || currentTab.url,
-        favIconUrl: currentTab.favIconUrl,
-        archivedAt: now,
-        lastActiveAt,
-      },
-    });
-  }
+        validatedTabs.push({
+          tabId: currentTab.id,
+          archiveEntry: {
+            id: `${now}-${currentTab.id}-${Math.random().toString(36).slice(2, 7)}`,
+            url: currentTab.url,
+            title: currentTab.title || currentTab.url,
+            favIconUrl: currentTab.favIconUrl,
+            archivedAt: now,
+            lastActiveAt,
+          },
+        });
+      }
 
-  if (validatedTabs.length === 0) {
+      if (validatedTabs.length === 0) {
+        return [];
+      }
+
+      let previousArchive: ArchivedTab[] | null = null;
+      if (settings.github.archiveBeforeClose) {
+        previousArchive = await readArchive();
+        await writeArchive(
+          mergeArchiveEntries(
+            previousArchive,
+            validatedTabs.map((entry) => entry.archiveEntry),
+          ),
+        );
+      }
+
+      const removeResults = await Promise.allSettled(
+        validatedTabs.map((entry) => chrome.tabs.remove(entry.tabId)),
+      );
+
+      const closed = validatedTabs.filter(
+        (_, index) => removeResults[index]?.status === 'fulfilled',
+      );
+
+      if (
+        settings.github.archiveBeforeClose &&
+        previousArchive !== null &&
+        closed.length !== validatedTabs.length
+      ) {
+        await writeArchive(
+          mergeArchiveEntries(
+            previousArchive,
+            closed.map((entry) => entry.archiveEntry),
+          ),
+        );
+      }
+
+      return closed;
+    },
+  );
+
+  if (closedEntries.length === 0) {
     return {
       ok: true,
       checkedItems: itemsMap.size,
       closedCount: 0,
       unknownCount,
     };
-  }
-
-  if (settings.github.archiveBeforeClose) {
-    await appendArchivedTabs(validatedTabs.map((entry) => entry.archiveEntry));
-  }
-
-  const removeResults = await Promise.allSettled(
-    validatedTabs.map((entry) => chrome.tabs.remove(entry.tabId)),
-  );
-
-  const closedEntries = validatedTabs.filter(
-    (_, index) => removeResults[index]?.status === 'fulfilled',
-  );
-  const failedArchiveIds = validatedTabs
-    .filter((_, index) => removeResults[index]?.status === 'rejected')
-    .map((entry) => entry.archiveEntry.id);
-
-  if (settings.github.archiveBeforeClose && failedArchiveIds.length > 0) {
-    await removeArchivedTabIds(failedArchiveIds);
   }
 
   await Promise.all(

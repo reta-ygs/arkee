@@ -313,14 +313,19 @@ export default function App() {
         type: 'GROUP_GITHUB_TABS_BY_REPO',
         windowId,
       });
+      const renamed = res.renamedGroups ?? 0;
       if (!res.ok) {
         showStatus(res.error ?? 'GitHub タブの整理に失敗しました', 'err');
+      } else if (res.groupedTabs > 0 && renamed > 0) {
+        showStatus(
+          `GitHub タブ ${res.groupedTabs} 件を ${res.groupsTouched} リポジトリに整理し、${renamed} グループのタイトルを更新しました`,
+        );
       } else if (res.groupedTabs > 0) {
         showStatus(
           `GitHub タブ ${res.groupedTabs} 件を ${res.groupsTouched} リポジトリにまとめました`,
         );
-      } else if (res.groupsTouched > 0) {
-        showStatus(`${res.groupsTouched} リポジトリのグループタイトルを更新しました`);
+      } else if (renamed > 0) {
+        showStatus(`${renamed} リポジトリのグループタイトルを更新しました`);
       } else {
         showStatus('整理対象の GitHub タブはありませんでした', 'info');
       }

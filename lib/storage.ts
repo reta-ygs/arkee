@@ -65,55 +65,53 @@ export async function getArchivedTabs(): Promise<ArchivedTab[]> {
   return (result[KEYS.ARCHIVE] as ArchivedTab[] | undefined) ?? [];
 }
 
-export async function saveArchivedTabs(tabs: ArchivedTab[]): Promise<void> {
-  await enqueue(
+export function mergeArchiveEntries(
+  existing: ArchivedTab[],
+  newItems: ArchivedTab[],
+): ArchivedTab[] {
+  if (newItems.length === 0) return existing.slice(0, MAX_ARCHIVE_ITEMS);
+  const seen = new Set(newItems.map((item) => item.url));
+  return [...newItems, ...existing.filter((item) => !seen.has(item.url))].slice(
+    0,
+    MAX_ARCHIVE_ITEMS,
+  );
+}
+
+export async function runArchiveTransaction<T>(
+  fn: (ctx: {
+    readArchive: () => Promise<ArchivedTab[]>;
+    writeArchive: (tabs: ArchivedTab[]) => Promise<void>;
+  }) => Promise<T>,
+): Promise<T> {
+  return enqueue(
     () => archiveQueue,
     (next) => {
       archiveQueue = next;
     },
-    async () => {
-      await chrome.storage.local.set({
-        [KEYS.ARCHIVE]: tabs.slice(0, MAX_ARCHIVE_ITEMS),
-      });
-    },
+    () =>
+      fn({
+        readArchive: getArchivedTabs,
+        writeArchive: async (tabs: ArchivedTab[]) => {
+          await chrome.storage.local.set({
+            [KEYS.ARCHIVE]: tabs.slice(0, MAX_ARCHIVE_ITEMS),
+          });
+        },
+      }),
   );
+}
+
+export async function saveArchivedTabs(tabs: ArchivedTab[]): Promise<void> {
+  await runArchiveTransaction(async ({ writeArchive }) => {
+    await writeArchive(tabs);
+  });
 }
 
 export async function appendArchivedTabs(newItems: ArchivedTab[]): Promise<void> {
   if (newItems.length === 0) return;
-  await enqueue(
-    () => archiveQueue,
-    (next) => {
-      archiveQueue = next;
-    },
-    async () => {
-      const existing = await getArchivedTabs();
-      const seen = new Set(newItems.map((item) => item.url));
-      const merged = [
-        ...newItems,
-        ...existing.filter((item) => !seen.has(item.url)),
-      ].slice(0, MAX_ARCHIVE_ITEMS);
-      await chrome.storage.local.set({ [KEYS.ARCHIVE]: merged });
-    },
-  );
-}
-
-export async function removeArchivedTabIds(ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  const idSet = new Set(ids);
-  await enqueue(
-    () => archiveQueue,
-    (next) => {
-      archiveQueue = next;
-    },
-    async () => {
-      const existing = await getArchivedTabs();
-      const filtered = existing.filter((item) => !idSet.has(item.id));
-      if (filtered.length !== existing.length) {
-        await chrome.storage.local.set({ [KEYS.ARCHIVE]: filtered });
-      }
-    },
-  );
+  await runArchiveTransaction(async ({ readArchive, writeArchive }) => {
+    const existing = await readArchive();
+    await writeArchive(mergeArchiveEntries(existing, newItems));
+  });
 }
 
 export async function getGroupHomes(): Promise<GroupHomeRecord[]> {

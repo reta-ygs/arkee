@@ -182,16 +182,19 @@ export default function App() {
       const res = (await chrome.runtime.sendMessage({
         type: 'GROUP_GITHUB_TABS_BY_REPO',
       })) as GitHubGroupResult;
+      const renamed = res.renamedGroups ?? 0;
       if (!res.ok) {
         setGithubStatus(res.error ?? '整理に失敗しました');
+      } else if (res.groupedTabs > 0 && renamed > 0) {
+        setGithubStatus(
+          `${res.groupedTabs} タブを ${res.groupsTouched} リポジトリに整理し、${renamed} グループのタイトルを更新しました`,
+        );
       } else if (res.groupedTabs > 0) {
         setGithubStatus(
           `${res.groupedTabs} タブを ${res.groupsTouched} リポジトリのグループにまとめました`,
         );
-      } else if (res.groupsTouched > 0) {
-        setGithubStatus(
-          `${res.groupsTouched} リポジトリのグループタイトルを更新しました`,
-        );
+      } else if (renamed > 0) {
+        setGithubStatus(`${renamed} リポジトリのグループタイトルを更新しました`);
       } else {
         setGithubStatus('整理対象の GitHub タブはありませんでした');
       }

@@ -146,6 +146,7 @@ export interface GitHubGroupResult {
   ok: boolean;
   groupedTabs: number;
   groupsTouched: number;
+  renamedGroups?: number;
   error?: string;
 }
 

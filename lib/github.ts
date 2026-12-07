@@ -387,15 +387,28 @@ async function findExistingRepoGroupId(
   ]);
 
   const groupIdsInWindow = new Set(windowGroups.map((g) => g.id));
-  const storedId = repoGroupMap[`${windowId}:${repoKey}`];
-  if (storedId != null && groupIdsInWindow.has(storedId)) {
+  const ownKey = `${windowId}:${repoKey}`;
+  const windowPrefix = `${windowId}:`;
+  const claimedByOtherRepo = new Set<number>();
+  for (const [key, id] of Object.entries(repoGroupMap)) {
+    if (key.startsWith(windowPrefix) && key !== ownKey) {
+      claimedByOtherRepo.add(id);
+    }
+  }
+
+  const storedId = repoGroupMap[ownKey];
+  if (
+    storedId != null &&
+    groupIdsInWindow.has(storedId) &&
+    !claimedByOtherRepo.has(storedId)
+  ) {
     return storedId;
   }
 
-  // Fallback after session restart: only reuse a group with matching title
-  // that already contains a tab belonging to this exact owner/repo.
+  // Fallback after session restart: only reuse an unclaimed group with matching
+  // title that already contains a tab belonging to this exact owner/repo.
   for (const group of windowGroups) {
-    if (group.title !== expectedTitle) continue;
+    if (group.title !== expectedTitle || claimedByOtherRepo.has(group.id)) continue;
     const hasMatchingRepoTab = windowTabs.some(
       (t) =>
         t.groupId === group.id &&
@@ -751,13 +764,32 @@ export async function runGitHubCloseCheck(
         );
       }
 
-      const removeResults = await Promise.allSettled(
-        validatedTabs.map((entry) => chrome.tabs.remove(entry.tabId)),
-      );
+      const closed: typeof validatedTabs = [];
+      for (const entry of validatedTabs) {
+        let liveTab: chrome.tabs.Tab;
+        try {
+          liveTab = await chrome.tabs.get(entry.tabId);
+        } catch {
+          continue;
+        }
 
-      const closed = validatedTabs.filter(
-        (_, index) => removeResults[index]?.status === 'fulfilled',
-      );
+        if (
+          liveTab.id == null ||
+          liveTab.pinned ||
+          liveTab.pendingUrl ||
+          (settings.github.protectActiveTab && liveTab.active) ||
+          liveTab.url !== entry.archiveEntry.url
+        ) {
+          continue;
+        }
+
+        try {
+          await chrome.tabs.remove(entry.tabId);
+          closed.push(entry);
+        } catch {
+          // Leave failed removals out of `closed` so reconciliation rolls them back.
+        }
+      }
 
       if (
         settings.github.archiveBeforeClose &&

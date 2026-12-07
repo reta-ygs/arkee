@@ -26,8 +26,11 @@ import {
 } from 'react';
 import { searchArchivedTabs } from '../../lib/auto-archive';
 import { buildPaletteItems, type PaletteItem } from '../../lib/command-palette';
+import { GITHUB_ORIGIN_PERMISSION } from '../../lib/github';
 import type {
   CopyResult,
+  GitHubCheckResult,
+  GitHubGroupResult,
   GroupResetResult,
   GroupUnloadResult,
   PopupState,
@@ -242,6 +245,66 @@ export default function App() {
     }
   };
 
+  const handleGitHubCloseClosed = async () => {
+    setBusyAction('github-close');
+    try {
+      let res = await sendMsg<GitHubCheckResult>({ type: 'CHECK_GITHUB_CLOSED_NOW' });
+      if (res.needsPermission) {
+        try {
+          const granted = await chrome.permissions.request({
+            origins: [GITHUB_ORIGIN_PERMISSION],
+          });
+          if (!granted) {
+            showStatus('github.com の権限が許可されませんでした', 'info');
+            return;
+          }
+          res = await sendMsg<GitHubCheckResult>({ type: 'CHECK_GITHUB_CLOSED_NOW' });
+        } catch {
+          showStatus('github.com の権限リクエストに失敗しました', 'err');
+          return;
+        }
+      }
+      if (!res.ok) {
+        showStatus(res.error ?? 'GitHub チェックに失敗しました', 'err');
+      } else if (res.closedCount > 0) {
+        showStatus(`クローズ/マージ済みの GitHub タブを ${res.closedCount} 件閉じました`);
+      } else if (res.checkedItems === 0) {
+        showStatus('チェック対象の GitHub PR/Issue タブはありませんでした', 'info');
+      } else {
+        showStatus(
+          `${res.checkedItems} 件チェックしましたが、クローズ済みはありませんでした`,
+          'info',
+        );
+      }
+      await loadState();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGitHubGroupByRepo = async () => {
+    setBusyAction('github-group');
+    try {
+      const windowId = state?.currentWindowId ?? (await getCurrentWindowId());
+      const res = await sendMsg<GitHubGroupResult>({
+        type: 'GROUP_GITHUB_TABS_BY_REPO',
+        windowId,
+      });
+      if (!res.ok) {
+        showStatus(res.error ?? 'GitHub タブの整理に失敗しました', 'err');
+      } else if (res.groupedTabs > 0) {
+        showStatus(
+          `GitHub タブ ${res.groupedTabs} 件を ${res.groupsTouched} リポジトリにまとめました`,
+        );
+      } else {
+        showStatus('整理対象の GitHub タブはありませんでした', 'info');
+      }
+      await loadState();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleRestore = async (id: string) => {
     await sendMsg({ type: 'RESTORE_ARCHIVED_TAB', id });
     await loadState();
@@ -413,6 +476,10 @@ export default function App() {
         await handleTidyTabs();
       } else if (item.actionId === 'archive-now') {
         await handleArchiveNow();
+      } else if (item.actionId === 'github-close-closed') {
+        await handleGitHubCloseClosed();
+      } else if (item.actionId === 'github-group-by-repo') {
+        await handleGitHubGroupByRepo();
       } else if (item.actionId === 'open-options') {
         chrome.runtime.openOptionsPage();
       } else if (item.actionId.startsWith('unload-group:')) {

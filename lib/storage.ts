@@ -11,6 +11,7 @@ const KEYS = {
   GROUP_HOMES: 'arkee_group_homes',
   TAB_ACTIVITY: 'arkee_tab_activity',
   ATC_ROUTED: 'arkee_atc_routed',
+  GITHUB_ROUTED: 'arkee_github_routed',
 } as const;
 
 const MAX_ARCHIVE_ITEMS = 2000;
@@ -26,6 +27,7 @@ function mergeSettings(raw: Partial<Settings> | undefined): Settings {
       rules: raw.atc?.rules ?? DEFAULT_SETTINGS.atc.rules,
     },
     tidyTabs: { ...DEFAULT_SETTINGS.tidyTabs, ...raw.tidyTabs },
+    github: { ...DEFAULT_SETTINGS.github, ...raw.github },
   };
 }
 
@@ -107,5 +109,24 @@ export async function clearAtcRouted(tabId: number): Promise<void> {
   if (String(tabId) in routed) {
     delete routed[String(tabId)];
     await chrome.storage.session.set({ [KEYS.ATC_ROUTED]: routed });
+  }
+}
+
+export async function getGitHubRoutedSet(): Promise<Record<string, string>> {
+  const result = await chrome.storage.session.get(KEYS.GITHUB_ROUTED);
+  return (result[KEYS.GITHUB_ROUTED] as Record<string, string> | undefined) ?? {};
+}
+
+export async function markGitHubRouted(tabId: number, repoKey: string): Promise<void> {
+  const routed = await getGitHubRoutedSet();
+  routed[String(tabId)] = repoKey;
+  await chrome.storage.session.set({ [KEYS.GITHUB_ROUTED]: routed });
+}
+
+export async function clearGitHubRouted(tabId: number): Promise<void> {
+  const routed = await getGitHubRoutedSet();
+  if (String(tabId) in routed) {
+    delete routed[String(tabId)];
+    await chrome.storage.session.set({ [KEYS.GITHUB_ROUTED]: routed });
   }
 }

@@ -5,6 +5,11 @@ import {
   runAutoArchive,
 } from '../lib/auto-archive';
 import {
+  groupAllGitHubTabsByRepo,
+  groupGitHubTabByRepo,
+  runGitHubCloseCheck,
+} from '../lib/github';
+import {
   captureGroupHome,
   migrateGroupHomeTabId,
   removeGroupHome,
@@ -15,6 +20,7 @@ import {
 import { quickCopyActiveUrl } from '../lib/quick-copy';
 import {
   clearAtcRouted,
+  clearGitHubRouted,
   getArchivedTabs,
   getGroupHomes,
   getSettings,
@@ -33,11 +39,29 @@ import type {
 } from '../lib/types';
 
 const AUTO_ARCHIVE_ALARM = 'arkee-auto-archive';
+const GITHUB_CHECK_ALARM = 'arkee-github-check';
 
 async function ensureAlarm(): Promise<void> {
   const existing = await chrome.alarms.get(AUTO_ARCHIVE_ALARM);
   if (!existing) {
     chrome.alarms.create(AUTO_ARCHIVE_ALARM, { periodInMinutes: 15 });
+  }
+}
+
+async function ensureGitHubAlarm(): Promise<void> {
+  const settings = await getSettings();
+  const periodInMinutes = Math.max(1, settings.github.checkIntervalMinutes || 5);
+  const existing = await chrome.alarms.get(GITHUB_CHECK_ALARM);
+  if (!existing || existing.periodInMinutes !== periodInMinutes) {
+    await chrome.alarms.clear(GITHUB_CHECK_ALARM);
+    chrome.alarms.create(GITHUB_CHECK_ALARM, { periodInMinutes });
+  }
+}
+
+async function routeTab(tab: chrome.tabs.Tab): Promise<void> {
+  const routedByAtc = await routeTabIfMatched(tab);
+  if (!routedByAtc) {
+    await groupGitHubTabByRepo(tab);
   }
 }
 
@@ -173,19 +197,30 @@ async function buildPopupState(windowId?: number): Promise<PopupState> {
 export default defineBackground(() => {
   chrome.runtime.onInstalled.addListener(() => {
     void ensureAlarm();
+    void ensureGitHubAlarm();
     void syncAllGroupedTabs();
   });
 
   chrome.runtime.onStartup.addListener(() => {
     void ensureAlarm();
+    void ensureGitHubAlarm();
     void syncAllGroupedTabs();
   });
 
   void ensureAlarm();
+  void ensureGitHubAlarm();
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes.arkee_settings) {
+      void ensureGitHubAlarm();
+    }
+  });
 
   chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === AUTO_ARCHIVE_ALARM) {
       void runAutoArchive();
+    } else if (alarm.name === GITHUB_CHECK_ALARM) {
+      void runGitHubCloseCheck();
     }
   });
 
@@ -198,7 +233,7 @@ export default defineBackground(() => {
       void recordTabActivity(tab.id);
     }
     if (tab.url) {
-      void routeTabIfMatched(tab);
+      void routeTab(tab);
     }
   });
 
@@ -224,7 +259,7 @@ export default defineBackground(() => {
     }
 
     if (changeInfo.url) {
-      void routeTabIfMatched(tab);
+      void routeTab(tab);
     }
   });
 
@@ -236,6 +271,7 @@ export default defineBackground(() => {
     void removeTabActivity(tabId);
     void removeGroupHome(tabId);
     void clearAtcRouted(tabId);
+    void clearGitHubRouted(tabId);
   });
 
   chrome.commands.onCommand.addListener((command, tab) => {
@@ -441,6 +477,12 @@ export default defineBackground(() => {
               break;
             case 'ARCHIVE_NOW':
               sendResponse({ archivedCount: await runAutoArchive({ force: true }) });
+              break;
+            case 'CHECK_GITHUB_CLOSED_NOW':
+              sendResponse(await runGitHubCloseCheck({ force: true }));
+              break;
+            case 'GROUP_GITHUB_TABS_BY_REPO':
+              sendResponse(await groupAllGitHubTabsByRepo(message.windowId));
               break;
             case 'RESTORE_ARCHIVED_TAB':
               sendResponse({ ok: await restoreArchivedTab(message.id) });

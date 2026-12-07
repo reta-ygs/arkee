@@ -8,6 +8,8 @@ export type PaletteActionId =
   | 'set-group-home'
   | 'tidy-tabs'
   | 'archive-now'
+  | 'github-close-closed'
+  | 'github-group-by-repo'
   | 'open-options'
   | 'create-group'
   | 'ungroup-active-tab'
@@ -187,6 +189,24 @@ export function buildPaletteItems(state: PopupState, rawQuery: string): PaletteI
       keywords: 'archive clean close アーカイブ 整理',
       badge: 'Action',
       actionId: 'archive-now',
+    },
+    {
+      id: 'act:github-close-closed',
+      kind: 'action',
+      title: 'Close Closed GitHub PRs/Issues',
+      subtitle: 'Check open GitHub PR & Issue tabs and close merged/closed ones',
+      keywords: 'github pr issue pull request close merged clean クローズ マージ 閉じる',
+      badge: 'GitHub',
+      actionId: 'github-close-closed',
+    },
+    {
+      id: 'act:github-group-by-repo',
+      kind: 'action',
+      title: 'Group GitHub Tabs by Repo',
+      subtitle: 'Organize open GitHub tabs in this window into per-repo tab groups',
+      keywords: 'github repo repository group organize まとめ グループ リポジトリ',
+      badge: 'GitHub',
+      actionId: 'github-group-by-repo',
     },
     ...state.tabGroups.map((g) => ({
       id: `act:unload-group:${g.groupId}`,

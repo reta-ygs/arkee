@@ -1,4 +1,4 @@
-import { routeTabIfMatched } from '../lib/air-traffic-control';
+import { matchAtcRule, routeTabIfMatched } from '../lib/air-traffic-control';
 import {
   deleteArchivedTab,
   restoreArchivedTab,
@@ -20,6 +20,7 @@ import {
 import { quickCopyActiveUrl } from '../lib/quick-copy';
 import {
   clearAtcRouted,
+  clearGitHubRepoGroupById,
   clearGitHubRouted,
   getArchivedTabs,
   getGroupHomes,
@@ -59,10 +60,13 @@ async function ensureGitHubAlarm(): Promise<void> {
 }
 
 async function routeTab(tab: chrome.tabs.Tab): Promise<void> {
-  const routedByAtc = await routeTabIfMatched(tab);
-  if (!routedByAtc) {
-    await groupGitHubTabByRepo(tab);
+  if (!tab.url) return;
+  const settings = await getSettings();
+  if (settings.atc.enabled && matchAtcRule(tab.url, settings.atc.rules)) {
+    await routeTabIfMatched(tab);
+    return;
   }
+  await groupGitHubTabByRepo(tab);
 }
 
 async function resolvePopupWindowId(windowId?: number): Promise<number | undefined> {
@@ -272,6 +276,10 @@ export default defineBackground(() => {
     void removeGroupHome(tabId);
     void clearAtcRouted(tabId);
     void clearGitHubRouted(tabId);
+  });
+
+  chrome.tabGroups.onRemoved.addListener((group) => {
+    void clearGitHubRepoGroupById(group.id);
   });
 
   chrome.commands.onCommand.addListener((command, tab) => {

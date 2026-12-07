@@ -26,7 +26,7 @@ import {
 } from 'react';
 import { searchArchivedTabs } from '../../lib/auto-archive';
 import { buildPaletteItems, type PaletteItem } from '../../lib/command-palette';
-import { GITHUB_ORIGIN_PERMISSION } from '../../lib/github';
+import { GITHUB_ORIGIN_PERMISSION, hasGitHubHostPermission } from '../../lib/github';
 import type {
   CopyResult,
   GitHubCheckResult,
@@ -90,6 +90,7 @@ export default function App() {
     tone: 'ok' | 'err' | 'info';
   } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [githubPermitted, setGithubPermitted] = useState(false);
 
   const paletteInputRef = useRef<HTMLInputElement>(null);
   const selectedItemRef = useRef<HTMLDivElement>(null);
@@ -102,6 +103,7 @@ export default function App() {
 
   useEffect(() => {
     void loadState();
+    void hasGitHubHostPermission().then(setGithubPermitted);
     paletteInputRef.current?.focus();
   }, [loadState]);
 
@@ -248,31 +250,52 @@ export default function App() {
   const handleGitHubCloseClosed = async () => {
     setBusyAction('github-close');
     try {
-      let res = await sendMsg<GitHubCheckResult>({ type: 'CHECK_GITHUB_CLOSED_NOW' });
-      if (res.needsPermission) {
+      if (!githubPermitted) {
         try {
           const granted = await chrome.permissions.request({
             origins: [GITHUB_ORIGIN_PERMISSION],
           });
+          setGithubPermitted(granted);
           if (!granted) {
             showStatus('github.com の権限が許可されませんでした', 'info');
             return;
           }
-          res = await sendMsg<GitHubCheckResult>({ type: 'CHECK_GITHUB_CLOSED_NOW' });
         } catch {
           showStatus('github.com の権限リクエストに失敗しました', 'err');
           return;
         }
       }
+      const res = await sendMsg<GitHubCheckResult>({ type: 'CHECK_GITHUB_CLOSED_NOW' });
+      if (res.needsPermission) {
+        setGithubPermitted(false);
+        showStatus(
+          'github.com の権限が未許可です。もう一度実行して許可してください',
+          'info',
+        );
+        return;
+      }
       if (!res.ok) {
         showStatus(res.error ?? 'GitHub チェックに失敗しました', 'err');
+      } else if (res.disabled) {
+        showStatus('PR / Issue の自動クローズ設定が両方オフになっています', 'info');
       } else if (res.closedCount > 0) {
-        showStatus(`クローズ/マージ済みの GitHub タブを ${res.closedCount} 件閉じました`);
+        const unknownNote =
+          res.unknownCount && res.unknownCount > 0
+            ? `（${res.unknownCount} 件は状態不明）`
+            : '';
+        showStatus(
+          `クローズ/マージ済みの GitHub タブを ${res.closedCount} 件閉じました${unknownNote}`,
+        );
       } else if (res.checkedItems === 0) {
         showStatus('チェック対象の GitHub PR/Issue タブはありませんでした', 'info');
+      } else if (res.unknownCount && res.unknownCount > 0) {
+        showStatus(
+          `${res.unknownCount} 件の状態を確認できませんでした（ログイン状態や通信を確認してください）`,
+          'info',
+        );
       } else {
         showStatus(
-          `${res.checkedItems} 件チェックしましたが、クローズ済みはありませんでした`,
+          `${res.checkedItems} 件チェックしましたが、閉じたタブはありませんでした`,
           'info',
         );
       }

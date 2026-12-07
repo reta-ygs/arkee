@@ -136,6 +136,8 @@ export interface GitHubCheckResult {
   ok: boolean;
   checkedItems: number;
   closedCount: number;
+  unknownCount?: number;
+  disabled?: boolean;
   needsPermission?: boolean;
   error?: string;
 }

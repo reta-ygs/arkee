@@ -1,11 +1,15 @@
 import {
   appendArchivedTabs,
   clearGitHubRouted,
+  getGitHubRepoGroupMap,
   getGitHubRoutedSet,
   getSettings,
   getTabActivityMap,
+  MAX_ARCHIVE_ITEMS,
   markGitHubRouted,
+  markGitHubRoutedBatch,
   removeTabActivity,
+  setGitHubRepoGroupId,
 } from './storage';
 import type {
   ArchivedTab,
@@ -16,6 +20,33 @@ import type {
 } from './types';
 
 export const GITHUB_ORIGIN_PERMISSION = 'https://github.com/*';
+const FETCH_TIMEOUT_MS = 10_000;
+
+const repoGroupLocks = new Map<string, Promise<unknown>>();
+
+function withRepoGroupLock<T>(
+  windowId: number,
+  repoKey: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const lockKey = `${windowId}:${repoKey}`;
+  const prev = repoGroupLocks.get(lockKey) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const cleanup = next.then(
+    () => {
+      if (repoGroupLocks.get(lockKey) === cleanup) {
+        repoGroupLocks.delete(lockKey);
+      }
+    },
+    () => {
+      if (repoGroupLocks.get(lockKey) === cleanup) {
+        repoGroupLocks.delete(lockKey);
+      }
+    },
+  );
+  repoGroupLocks.set(lockKey, cleanup);
+  return next;
+}
 
 export interface GitHubRepoRef {
   owner: string;
@@ -129,7 +160,7 @@ export function parseGitHubRepo(url: string): GitHubRepoRef | null {
 
   const [owner, repo] = segments;
   if (!owner || !repo) return null;
-  if (owner.startsWith('.') || repo.startsWith('.')) return null;
+  if (owner.startsWith('.') || repo === '.' || repo === '..') return null;
   if (NON_REPO_TOP_LEVEL_PATHS.has(owner.toLowerCase())) return null;
 
   return {
@@ -203,7 +234,12 @@ export function isAuthRedirectUrl(finalUrl: string): boolean {
     const parsed = new URL(finalUrl);
     const path = parsed.pathname.toLowerCase();
     return (
-      path.startsWith('/login') || path.startsWith('/sessions') || path.includes('/sso')
+      path === '/login' ||
+      path.startsWith('/login/') ||
+      path === '/sessions' ||
+      path.startsWith('/sessions/') ||
+      /^\/orgs\/[^/]+\/sso(?:\/|$)/.test(path) ||
+      /^\/enterprises\/[^/]+\/sso(?:\/|$)/.test(path)
     );
   } catch {
     return false;
@@ -314,10 +350,13 @@ export async function hasGitHubHostPermission(): Promise<boolean> {
 }
 
 async function fetchGitHubItemState(item: GitHubItemRef): Promise<GitHubItemState> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(item.canonicalUrl, {
       credentials: 'include',
       redirect: 'follow',
+      signal: controller.signal,
       headers: {
         Accept: 'text/html',
       },
@@ -330,7 +369,45 @@ async function fetchGitHubItemState(item: GitHubItemRef): Promise<GitHubItemStat
     return detectGitHubItemState(html, item.kind);
   } catch {
     return 'unknown';
+  } finally {
+    clearTimeout(timeoutId);
   }
+}
+
+async function findExistingRepoGroupId(
+  windowId: number,
+  repoKey: string,
+  expectedTitle: string,
+): Promise<number | undefined> {
+  const [repoGroupMap, windowGroups, windowTabs] = await Promise.all([
+    getGitHubRepoGroupMap(),
+    chrome.tabGroups.query({ windowId }),
+    chrome.tabs.query({ windowId }),
+  ]);
+
+  const groupIdsInWindow = new Set(windowGroups.map((g) => g.id));
+  const storedId = repoGroupMap[`${windowId}:${repoKey}`];
+  if (storedId != null && groupIdsInWindow.has(storedId)) {
+    return storedId;
+  }
+
+  // Fallback after session restart: only reuse a group with matching title
+  // that already contains a tab belonging to this exact owner/repo.
+  for (const group of windowGroups) {
+    if (group.title !== expectedTitle) continue;
+    const hasMatchingRepoTab = windowTabs.some(
+      (t) =>
+        t.groupId === group.id &&
+        t.url != null &&
+        parseGitHubRepo(t.url)?.fullName.toLowerCase() === repoKey,
+    );
+    if (hasMatchingRepoTab) {
+      await setGitHubRepoGroupId(windowId, repoKey, group.id);
+      return group.id;
+    }
+  }
+
+  return undefined;
 }
 
 export async function groupGitHubTabByRepo(tab: chrome.tabs.Tab): Promise<boolean> {
@@ -346,39 +423,56 @@ export async function groupGitHubTabByRepo(tab: chrome.tabs.Tab): Promise<boolea
   const repo = parseGitHubRepo(tab.url);
   if (!repo) return false;
 
+  const tabId = tab.id;
+  const windowId = tab.windowId;
   const repoKey = repo.fullName.toLowerCase();
-  const routed = await getGitHubRoutedSet();
-  if (routed[String(tab.id)] === repoKey) {
-    return false;
-  }
 
-  const groupTitle = formatRepoGroupTitle(repo, settings.github.groupTitleFormat);
-  const existingGroups = await chrome.tabGroups.query({
-    windowId: tab.windowId,
-    title: groupTitle,
-  });
-
-  const targetGroup = existingGroups[0];
-  if (targetGroup) {
-    if (tab.groupId !== targetGroup.id) {
-      await chrome.tabs.group({
-        tabIds: [tab.id],
-        groupId: targetGroup.id,
-      });
+  return withRepoGroupLock(windowId, repoKey, async () => {
+    let liveTab: chrome.tabs.Tab;
+    try {
+      liveTab = await chrome.tabs.get(tabId);
+    } catch {
+      return false;
     }
-  } else {
-    const newGroupId = await chrome.tabs.group({
-      tabIds: [tab.id],
-      createProperties: { windowId: tab.windowId },
-    });
-    await chrome.tabGroups.update(newGroupId, {
-      title: groupTitle,
-      color: pickRepoGroupColor(repo.fullName),
-    });
-  }
 
-  await markGitHubRouted(tab.id, repoKey);
-  return true;
+    if (liveTab.pinned || !liveTab.url || liveTab.windowId !== windowId) {
+      return false;
+    }
+    const liveRepo = parseGitHubRepo(liveTab.url);
+    if (!liveRepo || liveRepo.fullName.toLowerCase() !== repoKey) {
+      return false;
+    }
+
+    const routed = await getGitHubRoutedSet();
+    if (routed[String(tabId)] === repoKey) {
+      return false;
+    }
+
+    const groupTitle = formatRepoGroupTitle(liveRepo, settings.github.groupTitleFormat);
+    const existingGroupId = await findExistingRepoGroupId(windowId, repoKey, groupTitle);
+
+    if (existingGroupId != null) {
+      if (liveTab.groupId !== existingGroupId) {
+        await chrome.tabs.group({
+          tabIds: [tabId],
+          groupId: existingGroupId,
+        });
+      }
+    } else {
+      const newGroupId = await chrome.tabs.group({
+        tabIds: [tabId],
+        createProperties: { windowId },
+      });
+      await chrome.tabGroups.update(newGroupId, {
+        title: groupTitle,
+        color: pickRepoGroupColor(liveRepo.fullName),
+      });
+      await setGitHubRepoGroupId(windowId, repoKey, newGroupId);
+    }
+
+    await markGitHubRouted(tabId, repoKey);
+    return true;
+  });
 }
 
 export async function groupAllGitHubTabsByRepo(
@@ -399,19 +493,8 @@ export async function groupAllGitHubTabsByRepo(
     };
   }
 
-  const [tabs, existingGroups] = await Promise.all([
-    chrome.tabs.query({ windowId: targetWindowId }),
-    chrome.tabGroups.query({ windowId: targetWindowId }),
-  ]);
-
-  const groupByTitle = new Map<string, number>();
-  for (const g of existingGroups) {
-    if (g.title) {
-      groupByTitle.set(g.title, g.id);
-    }
-  }
-
-  const tabsByRepoTitle = new Map<
+  const tabs = await chrome.tabs.query({ windowId: targetWindowId });
+  const tabsByRepo = new Map<
     string,
     { repo: GitHubRepoRef; tabs: (chrome.tabs.Tab & { id: number })[] }
   >();
@@ -420,46 +503,58 @@ export async function groupAllGitHubTabsByRepo(
     if (tab.id == null || tab.pinned || !tab.url) continue;
     const repo = parseGitHubRepo(tab.url);
     if (!repo) continue;
-    const title = formatRepoGroupTitle(repo, settings.github.groupTitleFormat);
-    const entry = tabsByRepoTitle.get(title) ?? { repo, tabs: [] };
+    const repoKey = repo.fullName.toLowerCase();
+    const entry = tabsByRepo.get(repoKey) ?? { repo, tabs: [] };
     entry.tabs.push(tab as chrome.tabs.Tab & { id: number });
-    tabsByRepoTitle.set(title, entry);
+    tabsByRepo.set(repoKey, entry);
   }
 
   let groupedTabs = 0;
   let groupsTouched = 0;
+  const resolvedWindowId = targetWindowId;
 
-  for (const [title, { repo, tabs: repoTabs }] of tabsByRepoTitle.entries()) {
-    const existingGroupId = groupByTitle.get(title);
-    const tabsToMove =
-      existingGroupId != null
-        ? repoTabs.filter((t) => t.groupId !== existingGroupId)
-        : repoTabs;
-
-    if (tabsToMove.length === 0) continue;
-
-    const tabIds = tabsToMove.map((t) => t.id);
-    if (existingGroupId != null) {
-      await chrome.tabs.group({
-        tabIds: tabIds as [number, ...number[]],
-        groupId: existingGroupId,
-      });
-    } else {
-      const newGroupId = await chrome.tabs.group({
-        tabIds: tabIds as [number, ...number[]],
-        createProperties: { windowId: targetWindowId },
-      });
-      await chrome.tabGroups.update(newGroupId, {
+  for (const [repoKey, { repo, tabs: repoTabs }] of tabsByRepo.entries()) {
+    const result = await withRepoGroupLock(resolvedWindowId, repoKey, async () => {
+      const title = formatRepoGroupTitle(repo, settings.github.groupTitleFormat);
+      const existingGroupId = await findExistingRepoGroupId(
+        resolvedWindowId,
+        repoKey,
         title,
-        color: pickRepoGroupColor(repo.fullName),
-      });
-      groupByTitle.set(title, newGroupId);
-    }
+      );
 
-    const repoKey = repo.fullName.toLowerCase();
-    await Promise.all(tabIds.map((id) => markGitHubRouted(id, repoKey)));
-    groupedTabs += tabIds.length;
-    groupsTouched += 1;
+      const tabsToMove =
+        existingGroupId != null
+          ? repoTabs.filter((t) => t.groupId !== existingGroupId)
+          : repoTabs;
+
+      if (tabsToMove.length === 0) return 0;
+
+      const tabIds = tabsToMove.map((t) => t.id);
+      if (existingGroupId != null) {
+        await chrome.tabs.group({
+          tabIds: tabIds as [number, ...number[]],
+          groupId: existingGroupId,
+        });
+      } else {
+        const newGroupId = await chrome.tabs.group({
+          tabIds: tabIds as [number, ...number[]],
+          createProperties: { windowId: resolvedWindowId },
+        });
+        await chrome.tabGroups.update(newGroupId, {
+          title,
+          color: pickRepoGroupColor(repo.fullName),
+        });
+        await setGitHubRepoGroupId(resolvedWindowId, repoKey, newGroupId);
+      }
+
+      await markGitHubRoutedBatch(tabIds.map((tabId) => ({ tabId, repoKey })));
+      return tabIds.length;
+    });
+
+    if (result > 0) {
+      groupedTabs += result;
+      groupsTouched += 1;
+    }
   }
 
   return { ok: true, groupedTabs, groupsTouched };
@@ -470,11 +565,17 @@ export async function runGitHubCloseCheck(
 ): Promise<GitHubCheckResult> {
   const settings = await getSettings();
   if (!options.force && !settings.github.enabled) {
-    return { ok: true, checkedItems: 0, closedCount: 0 };
+    return { ok: true, checkedItems: 0, closedCount: 0, unknownCount: 0 };
   }
 
   if (!settings.github.closeClosedPrs && !settings.github.closeClosedIssues) {
-    return { ok: true, checkedItems: 0, closedCount: 0 };
+    return {
+      ok: true,
+      checkedItems: 0,
+      closedCount: 0,
+      unknownCount: 0,
+      disabled: true,
+    };
   }
 
   const permitted = await hasGitHubHostPermission();
@@ -483,6 +584,7 @@ export async function runGitHubCloseCheck(
       ok: false,
       checkedItems: 0,
       closedCount: 0,
+      unknownCount: 0,
       needsPermission: true,
       error: 'github.com へのアクセス権限が未許可です',
     };
@@ -513,7 +615,7 @@ export async function runGitHubCloseCheck(
   }
 
   if (itemsMap.size === 0) {
-    return { ok: true, checkedItems: 0, closedCount: 0 };
+    return { ok: true, checkedItems: 0, closedCount: 0, unknownCount: 0 };
   }
 
   const entries = [...itemsMap.values()];
@@ -533,51 +635,112 @@ export async function runGitHubCloseCheck(
     }
   }
 
-  const now = Date.now();
-  const toArchive: ArchivedTab[] = [];
-  const tabIdsToClose: number[] = [];
+  let unknownCount = 0;
+  const candidateCloseTargets: Array<{ tabId: number; canonicalUrl: string }> = [];
 
   for (const { item, tabs: matchedTabs } of entries) {
     const state = stateByUrl.get(item.canonicalUrl);
+    if (state === 'unknown') {
+      unknownCount += 1;
+      continue;
+    }
     if (state !== 'closed' && state !== 'merged') continue;
 
     for (const tab of matchedTabs) {
-      tabIdsToClose.push(tab.id);
-      if (settings.github.archiveBeforeClose) {
-        const lastActiveAt =
-          activityMap[String(tab.id)] ??
-          (tab as chrome.tabs.Tab & { lastAccessed?: number }).lastAccessed ??
-          now;
-        toArchive.push({
-          id: `${now}-${tab.id}-${Math.random().toString(36).slice(2, 7)}`,
-          url: tab.url!,
-          title: tab.title || tab.url!,
-          favIconUrl: tab.favIconUrl,
-          archivedAt: now,
-          lastActiveAt,
-        });
-      }
+      candidateCloseTargets.push({ tabId: tab.id, canonicalUrl: item.canonicalUrl });
     }
   }
 
-  if (tabIdsToClose.length === 0) {
-    return { ok: true, checkedItems: itemsMap.size, closedCount: 0 };
+  if (candidateCloseTargets.length === 0) {
+    return {
+      ok: true,
+      checkedItems: itemsMap.size,
+      closedCount: 0,
+      unknownCount,
+    };
   }
 
-  if (toArchive.length > 0) {
-    await appendArchivedTabs(toArchive);
+  // Revalidate each tab after network checks to ensure it has not navigated,
+  // become active/pinned, or started a pending navigation.
+  const now = Date.now();
+  const validatedTabs: Array<{ tabId: number; archiveEntry: ArchivedTab }> = [];
+
+  for (const target of candidateCloseTargets) {
+    if (settings.github.archiveBeforeClose && validatedTabs.length >= MAX_ARCHIVE_ITEMS) {
+      break;
+    }
+
+    let currentTab: chrome.tabs.Tab;
+    try {
+      currentTab = await chrome.tabs.get(target.tabId);
+    } catch {
+      continue;
+    }
+
+    if (
+      currentTab.id == null ||
+      currentTab.pinned ||
+      currentTab.pendingUrl ||
+      (settings.github.protectActiveTab && currentTab.active) ||
+      !currentTab.url
+    ) {
+      continue;
+    }
+
+    const currentItem = parseGitHubItem(currentTab.url);
+    if (!currentItem || currentItem.canonicalUrl !== target.canonicalUrl) {
+      continue;
+    }
+
+    const lastActiveAt =
+      activityMap[String(currentTab.id)] ??
+      (currentTab as chrome.tabs.Tab & { lastAccessed?: number }).lastAccessed ??
+      now;
+
+    validatedTabs.push({
+      tabId: currentTab.id,
+      archiveEntry: {
+        id: `${now}-${currentTab.id}-${Math.random().toString(36).slice(2, 7)}`,
+        url: currentTab.url,
+        title: currentTab.title || currentTab.url,
+        favIconUrl: currentTab.favIconUrl,
+        archivedAt: now,
+        lastActiveAt,
+      },
+    });
   }
 
-  await chrome.tabs.remove(tabIdsToClose);
+  if (validatedTabs.length === 0) {
+    return {
+      ok: true,
+      checkedItems: itemsMap.size,
+      closedCount: 0,
+      unknownCount,
+    };
+  }
+
+  const removeResults = await Promise.allSettled(
+    validatedTabs.map((entry) => chrome.tabs.remove(entry.tabId)),
+  );
+
+  const closedEntries = validatedTabs.filter(
+    (_, index) => removeResults[index]?.status === 'fulfilled',
+  );
+
+  if (settings.github.archiveBeforeClose && closedEntries.length > 0) {
+    await appendArchivedTabs(closedEntries.map((entry) => entry.archiveEntry));
+  }
+
   await Promise.all(
-    tabIdsToClose.map((id) =>
-      Promise.all([removeTabActivity(id), clearGitHubRouted(id)]),
+    closedEntries.map((entry) =>
+      Promise.all([removeTabActivity(entry.tabId), clearGitHubRouted(entry.tabId)]),
     ),
   );
 
   return {
     ok: true,
     checkedItems: itemsMap.size,
-    closedCount: tabIdsToClose.length,
+    closedCount: closedEntries.length,
+    unknownCount,
   };
 }

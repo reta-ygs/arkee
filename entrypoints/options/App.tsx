@@ -143,15 +143,32 @@ export default function App() {
       const res = (await chrome.runtime.sendMessage({
         type: 'CHECK_GITHUB_CLOSED_NOW',
       })) as GitHubCheckResult;
-      if (!res.ok) {
+      if (res.needsPermission) {
+        setGithubPermitted(false);
+        setGithubStatus(
+          'github.com の権限が未許可です。「github.com 権限を許可」を押してください',
+        );
+      } else if (!res.ok) {
         setGithubStatus(res.error ?? 'チェックに失敗しました');
+      } else if (res.disabled) {
+        setGithubStatus('PR / Issue の自動クローズ設定が両方オフになっています');
       } else if (res.closedCount > 0) {
-        setGithubStatus(`クローズ/マージ済みタブを ${res.closedCount} 件閉じました`);
+        const unknownNote =
+          res.unknownCount && res.unknownCount > 0
+            ? `（${res.unknownCount} 件は状態不明）`
+            : '';
+        setGithubStatus(
+          `クローズ/マージ済みタブを ${res.closedCount} 件閉じました${unknownNote}`,
+        );
+      } else if (res.checkedItems === 0) {
+        setGithubStatus('チェック対象の PR / Issue タブがありませんでした');
+      } else if (res.unknownCount && res.unknownCount > 0) {
+        setGithubStatus(
+          `${res.unknownCount} 件の状態を確認できませんでした（ログイン状態や通信を確認してください）`,
+        );
       } else {
         setGithubStatus(
-          res.checkedItems > 0
-            ? `${res.checkedItems} 件チェックしましたが、クローズ済みはありませんでした`
-            : 'チェック対象の PR / Issue タブがありませんでした',
+          `${res.checkedItems} 件チェックしましたが、閉じたタブはありませんでした`,
         );
       }
     } catch {

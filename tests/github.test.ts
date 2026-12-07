@@ -8,7 +8,7 @@ import {
   parseGitHubRepo,
   pickRepoGroupColor,
 } from '../lib/github';
-import { DEFAULT_SETTINGS, type PopupState } from '../lib/types';
+import { DEFAULT_SETTINGS, type PopupState, TAB_GROUP_COLORS } from '../lib/types';
 
 describe('parseGitHubRepo', () => {
   it('parses standard repository URLs and subpaths', () => {
@@ -23,6 +23,11 @@ describe('parseGitHubRepo', () => {
       owner: 'octocat',
       repo: 'hello-world',
       fullName: 'octocat/hello-world',
+    });
+    expect(parseGitHubRepo('https://github.com/acme/.github/pull/1')).toEqual({
+      owner: 'acme',
+      repo: '.github',
+      fullName: 'acme/.github',
     });
   });
 
@@ -138,17 +143,21 @@ describe('detectGitHubItemState', () => {
 });
 
 describe('GitHub helpers', () => {
-  it('detects auth redirect URLs', () => {
+  it('detects auth redirect URLs without matching repo names containing sso', () => {
     expect(isAuthRedirectUrl('https://github.com/login?return_to=%2Facme%2Farkee')).toBe(
       true,
     );
+    expect(isAuthRedirectUrl('https://github.com/sessions/two-factor')).toBe(true);
     expect(isAuthRedirectUrl('https://github.com/orgs/acme/sso')).toBe(true);
+    expect(isAuthRedirectUrl('https://github.com/enterprises/acme/sso')).toBe(true);
     expect(isAuthRedirectUrl('https://github.com/acme/arkee/pull/1')).toBe(false);
+    expect(isAuthRedirectUrl('https://github.com/acme/sso-tools/pull/1')).toBe(false);
   });
 
-  it('picks deterministic repo group color and formats title', () => {
+  it('picks deterministic valid repo group color and formats title', () => {
     const c1 = pickRepoGroupColor('Acme/Arkee');
     const c2 = pickRepoGroupColor('acme/arkee');
+    expect(TAB_GROUP_COLORS).toContain(c1);
     expect(c1).toBe(c2);
     expect(
       formatRepoGroupTitle(

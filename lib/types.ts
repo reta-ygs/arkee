@@ -35,6 +35,7 @@ export interface AtcRule {
 
 export type AiBackendMode = 'auto' | 'builtin' | 'byok' | 'domain';
 export type ByokProvider = 'openai' | 'gemini' | 'claude';
+export type GitHubGroupTitleFormat = 'repo' | 'owner/repo';
 
 export interface Settings {
   autoArchive: {
@@ -65,6 +66,16 @@ export interface Settings {
     byokModel: string;
     customHint: string;
     minTabsPerGroup: number;
+  };
+  github: {
+    enabled: boolean;
+    closeClosedPrs: boolean;
+    closeClosedIssues: boolean;
+    checkIntervalMinutes: number;
+    archiveBeforeClose: boolean;
+    protectActiveTab: boolean;
+    groupByRepo: boolean;
+    groupTitleFormat: GitHubGroupTitleFormat;
   };
 }
 
@@ -121,6 +132,24 @@ export interface GroupUnloadResult {
   error?: string;
 }
 
+export interface GitHubCheckResult {
+  ok: boolean;
+  checkedItems: number;
+  closedCount: number;
+  unknownCount?: number;
+  disabled?: boolean;
+  needsPermission?: boolean;
+  error?: string;
+}
+
+export interface GitHubGroupResult {
+  ok: boolean;
+  groupedTabs: number;
+  groupsTouched: number;
+  renamedGroups?: number;
+  error?: string;
+}
+
 export type RuntimeMessage =
   | { type: 'QUICK_COPY_URL' }
   | { type: 'RESET_GROUP_TAB'; tabId?: number; discard?: boolean }
@@ -136,6 +165,8 @@ export type RuntimeMessage =
   | { type: 'OPEN_URL'; url: string }
   | { type: 'TIDY_TABS'; windowId?: number }
   | { type: 'ARCHIVE_NOW' }
+  | { type: 'CHECK_GITHUB_CLOSED_NOW' }
+  | { type: 'GROUP_GITHUB_TABS_BY_REPO'; windowId?: number }
   | { type: 'RESTORE_ARCHIVED_TAB'; id: string }
   | { type: 'DELETE_ARCHIVED_TAB'; id: string }
   | { type: 'CLEAR_ARCHIVE' }
@@ -239,5 +270,15 @@ export const DEFAULT_SETTINGS: Settings = {
     byokModel: '',
     customHint: '',
     minTabsPerGroup: 2,
+  },
+  github: {
+    enabled: true,
+    closeClosedPrs: true,
+    closeClosedIssues: true,
+    checkIntervalMinutes: 5,
+    archiveBeforeClose: true,
+    protectActiveTab: true,
+    groupByRepo: true,
+    groupTitleFormat: 'repo',
   },
 };

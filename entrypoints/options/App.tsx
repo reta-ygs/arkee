@@ -2,6 +2,7 @@ import {
   Archive,
   Check,
   Copy,
+  GitPullRequest,
   Keyboard,
   Pin,
   Plus,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getUnsafeAtcRegexReason } from '../../lib/air-traffic-control';
+import { GITHUB_ORIGIN_PERMISSION, hasGitHubHostPermission } from '../../lib/github';
 import { getSettings, saveSettings } from '../../lib/storage';
 import { isBuiltInAiAvailable } from '../../lib/tidy-tabs';
 import {
@@ -19,6 +21,9 @@ import {
   type AtcRule,
   type ByokProvider,
   DEFAULT_SETTINGS,
+  type GitHubCheckResult,
+  type GitHubGroupResult,
+  type GitHubGroupTitleFormat,
   type Settings,
   TAB_GROUP_COLORS,
   type TabGroupColor,
@@ -46,14 +51,21 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [extraParamsText, setExtraParamsText] = useState('');
   const [builtInAvailable, setBuiltInAvailable] = useState<boolean | null>(null);
+  const [githubPermitted, setGithubPermitted] = useState<boolean | null>(null);
+  const [githubStatus, setGithubStatus] = useState<string | null>(null);
   const [savedBanner, setSavedBanner] = useState(false);
 
   useEffect(() => {
     void (async () => {
-      const [loaded, aiOk] = await Promise.all([getSettings(), isBuiltInAiAvailable()]);
+      const [loaded, aiOk, ghOk] = await Promise.all([
+        getSettings(),
+        isBuiltInAiAvailable(),
+        hasGitHubHostPermission(),
+      ]);
       setSettings(loaded);
       setExtraParamsText(loaded.quickCopy.extraStripParams.join(', '));
       setBuiltInAvailable(aiOk);
+      setGithubPermitted(ghOk);
     })();
   }, []);
 
@@ -96,6 +108,98 @@ export default function App() {
       await chrome.permissions.request({ origins: [origin] });
     } catch {
       // Ignore if permission request is cancelled
+    }
+  };
+
+  const handleRequestGitHubPermission = async () => {
+    try {
+      const granted = await chrome.permissions.request({
+        origins: [GITHUB_ORIGIN_PERMISSION],
+      });
+      setGithubPermitted(granted);
+      setGithubStatus(
+        granted
+          ? 'github.com へのアクセス権限を許可しました'
+          : 'github.com の権限リクエストはキャンセルされました',
+      );
+    } catch {
+      setGithubStatus('権限リクエストに失敗しました');
+    }
+  };
+
+  const handleCheckGitHubNow = async () => {
+    setGithubStatus('チェック中...');
+    try {
+      if (!githubPermitted) {
+        const granted = await chrome.permissions.request({
+          origins: [GITHUB_ORIGIN_PERMISSION],
+        });
+        setGithubPermitted(granted);
+        if (!granted) {
+          setGithubStatus('github.com の権限が必要です');
+          return;
+        }
+      }
+      const res = (await chrome.runtime.sendMessage({
+        type: 'CHECK_GITHUB_CLOSED_NOW',
+      })) as GitHubCheckResult;
+      if (res.needsPermission) {
+        setGithubPermitted(false);
+        setGithubStatus(
+          'github.com の権限が未許可です。「github.com 権限を許可」を押してください',
+        );
+      } else if (!res.ok) {
+        setGithubStatus(res.error ?? 'チェックに失敗しました');
+      } else if (res.disabled) {
+        setGithubStatus('PR / Issue の自動クローズ設定が両方オフになっています');
+      } else if (res.closedCount > 0) {
+        const unknownNote =
+          res.unknownCount && res.unknownCount > 0
+            ? `（${res.unknownCount} 件は状態不明）`
+            : '';
+        setGithubStatus(
+          `クローズ/マージ済みタブを ${res.closedCount} 件閉じました${unknownNote}`,
+        );
+      } else if (res.checkedItems === 0) {
+        setGithubStatus('チェック対象の PR / Issue タブがありませんでした');
+      } else if (res.unknownCount && res.unknownCount > 0) {
+        setGithubStatus(
+          `${res.unknownCount} 件の状態を確認できませんでした（ログイン状態や通信を確認してください）`,
+        );
+      } else {
+        setGithubStatus(
+          `${res.checkedItems} 件チェックしましたが、閉じたタブはありませんでした`,
+        );
+      }
+    } catch {
+      setGithubStatus('チェックに失敗しました');
+    }
+  };
+
+  const handleGroupGitHubNow = async () => {
+    setGithubStatus('整理中...');
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'GROUP_GITHUB_TABS_BY_REPO',
+      })) as GitHubGroupResult;
+      const renamed = res.renamedGroups ?? 0;
+      if (!res.ok) {
+        setGithubStatus(res.error ?? '整理に失敗しました');
+      } else if (res.groupedTabs > 0 && renamed > 0) {
+        setGithubStatus(
+          `${res.groupedTabs} タブを ${res.groupsTouched} リポジトリに整理し、${renamed} グループのタイトルを更新しました`,
+        );
+      } else if (res.groupedTabs > 0) {
+        setGithubStatus(
+          `${res.groupedTabs} タブを ${res.groupsTouched} リポジトリのグループにまとめました`,
+        );
+      } else if (renamed > 0) {
+        setGithubStatus(`${renamed} リポジトリのグループタイトルを更新しました`);
+      } else {
+        setGithubStatus('整理対象の GitHub タブはありませんでした');
+      }
+    } catch {
+      setGithubStatus('整理に失敗しました');
     }
   };
 
@@ -569,6 +673,199 @@ export default function App() {
             >
               API 通信権限を許可
             </button>
+          </div>
+        </section>
+
+        {/* 6. GitHub Integration */}
+        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <GitPullRequest className="h-4 w-4 text-violet-400" />
+              <h2 className="text-sm font-semibold">
+                6. GitHub 連携（クローズ済み PR/Issue 自動クローズ & Repo グルーピング）
+              </h2>
+            </div>
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={settings.github.enabled}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: { ...settings.github, enabled: e.target.checked },
+                  })
+                }
+              />
+              有効
+            </label>
+          </div>
+
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2.5 text-xs">
+            <div className="flex items-center gap-2">
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                  githubPermitted
+                    ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                    : 'border border-amber-500/30 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                github.com 権限:{' '}
+                {githubPermitted === null
+                  ? '確認中...'
+                  : githubPermitted
+                    ? '許可済み'
+                    : '未許可'}
+              </span>
+              <span className="text-[11px] text-slate-400">
+                ブラウザのログインセッションで判定（PAT不要・Private/Org対応）
+              </span>
+            </div>
+            {!githubPermitted && (
+              <button
+                type="button"
+                onClick={() => void handleRequestGitHubPermission()}
+                className="rounded-md border border-violet-500/40 bg-violet-500/15 px-3 py-1 text-xs font-medium text-violet-200 transition hover:bg-violet-500/25"
+              >
+                github.com 権限を許可
+              </button>
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 text-xs text-slate-300">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.github.closeClosedPrs}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: { ...settings.github, closeClosedPrs: e.target.checked },
+                  })
+                }
+              />
+              クローズ / マージ済み PR を自動で閉じる
+            </label>
+
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.github.closeClosedIssues}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: { ...settings.github, closeClosedIssues: e.target.checked },
+                  })
+                }
+              />
+              クローズ済み Issue を自動で閉じる
+            </label>
+
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.github.archiveBeforeClose}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: {
+                      ...settings.github,
+                      archiveBeforeClose: e.target.checked,
+                    },
+                  })
+                }
+              />
+              閉じる前に Arkee アーカイブへ退避
+            </label>
+
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.github.protectActiveTab}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: { ...settings.github, protectActiveTab: e.target.checked },
+                  })
+                }
+              />
+              現在表示中のアクティブタブは閉じない
+            </label>
+
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={settings.github.groupByRepo}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: { ...settings.github, groupByRepo: e.target.checked },
+                  })
+                }
+              />
+              リポジトリごとにタブグループへ自動整理
+            </label>
+
+            <label className="flex items-center gap-2">
+              <span className="text-slate-400">チェック間隔（分）</span>
+              <input
+                type="number"
+                min={1}
+                max={120}
+                value={settings.github.checkIntervalMinutes}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: {
+                      ...settings.github,
+                      checkIntervalMinutes: Math.max(1, Number(e.target.value) || 5),
+                    },
+                  })
+                }
+                className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+              />
+            </label>
+
+            <label className="block sm:col-span-2">
+              <span className="mb-1 block text-slate-400">
+                リポジトリタブグループのタイトル形式
+              </span>
+              <select
+                value={settings.github.groupTitleFormat}
+                onChange={(e) =>
+                  void persist({
+                    ...settings,
+                    github: {
+                      ...settings.github,
+                      groupTitleFormat: e.target.value as GitHubGroupTitleFormat,
+                    },
+                  })
+                }
+                className="w-full max-w-xs rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+              >
+                <option value="repo">リポジトリ名のみ（例: arkee）</option>
+                <option value="owner/repo">owner/repo 形式（例: org/arkee）</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCheckGitHubNow()}
+              className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-slate-700"
+            >
+              今すぐクローズ済み PR/Issue をチェック
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleGroupGitHubNow()}
+              className="rounded-md border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs text-slate-200 transition hover:bg-slate-700"
+            >
+              開いている GitHub タブを repo ごとにまとめる
+            </button>
+            {githubStatus && (
+              <span className="text-[11px] text-slate-300">{githubStatus}</span>
+            )}
           </div>
         </section>
 

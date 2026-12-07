@@ -24,6 +24,7 @@ export default defineConfig({
       'https://api.openai.com/*',
       'https://generativelanguage.googleapis.com/*',
       'https://api.anthropic.com/*',
+      'https://github.com/*',
     ],
     commands: {
       _execute_action: {

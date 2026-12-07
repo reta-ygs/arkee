@@ -1,9 +1,11 @@
 import {
-  appendArchivedTabs,
   getArchivedTabs,
   getSettings,
   getTabActivityMap,
+  MAX_ARCHIVE_ITEMS,
+  mergeArchiveEntries,
   removeTabActivity,
+  runArchiveTransaction,
   saveArchivedTabs,
 } from './storage';
 import type { ArchivedTab, Settings } from './types';
@@ -58,40 +60,68 @@ export async function runAutoArchive(options: { force?: boolean } = {}): Promise
     return 0;
   }
 
-  const now = Date.now();
-  const [tabs, activityMap] = await Promise.all([
-    chrome.tabs.query({}),
-    getTabActivityMap(),
-  ]);
+  const closedIds = await runArchiveTransaction(async ({ readArchive, writeArchive }) => {
+    const now = Date.now();
+    const [tabs, activityMap] = await Promise.all([
+      chrome.tabs.query({}),
+      getTabActivityMap(),
+    ]);
 
-  const toArchive: ArchivedTab[] = [];
-  const tabIdsToClose: number[] = [];
+    const candidates: Array<{ tabId: number; entry: ArchivedTab }> = [];
 
-  for (const tab of tabs) {
-    if (tab.id == null) continue;
-    const lastActiveAt =
-      activityMap[String(tab.id)] ?? (tab as ArchivableTabLike).lastAccessed ?? now;
+    for (const tab of tabs) {
+      if (candidates.length >= MAX_ARCHIVE_ITEMS) break;
+      if (tab.id == null) continue;
+      const lastActiveAt =
+        activityMap[String(tab.id)] ?? (tab as ArchivableTabLike).lastAccessed ?? now;
 
-    if (isArchivableTab(tab, settings.autoArchive, lastActiveAt, now)) {
-      toArchive.push({
-        id: `${now}-${tab.id}-${Math.random().toString(36).slice(2, 7)}`,
-        url: tab.url!,
-        title: tab.title || tab.url!,
-        favIconUrl: tab.favIconUrl,
-        archivedAt: now,
-        lastActiveAt,
-      });
-      tabIdsToClose.push(tab.id);
+      if (isArchivableTab(tab, settings.autoArchive, lastActiveAt, now)) {
+        candidates.push({
+          tabId: tab.id,
+          entry: {
+            id: `${now}-${tab.id}-${Math.random().toString(36).slice(2, 7)}`,
+            url: tab.url!,
+            title: tab.title || tab.url!,
+            favIconUrl: tab.favIconUrl,
+            archivedAt: now,
+            lastActiveAt,
+          },
+        });
+      }
     }
-  }
 
-  if (toArchive.length === 0) return 0;
+    if (candidates.length === 0) return [];
 
-  await appendArchivedTabs(toArchive);
-  await chrome.tabs.remove(tabIdsToClose);
-  await Promise.all(tabIdsToClose.map((id) => removeTabActivity(id)));
+    const previousArchive = await readArchive();
+    await writeArchive(
+      mergeArchiveEntries(
+        previousArchive,
+        candidates.map((c) => c.entry),
+      ),
+    );
 
-  return toArchive.length;
+    const removeResults = await Promise.allSettled(
+      candidates.map((c) => chrome.tabs.remove(c.tabId)),
+    );
+
+    const closed = candidates.filter(
+      (_, index) => removeResults[index]?.status === 'fulfilled',
+    );
+    if (closed.length !== candidates.length) {
+      await writeArchive(
+        mergeArchiveEntries(
+          previousArchive,
+          closed.map((c) => c.entry),
+        ),
+      );
+    }
+
+    return closed.map((c) => c.tabId);
+  });
+
+  if (closedIds.length === 0) return 0;
+  await Promise.all(closedIds.map((id) => removeTabActivity(id)));
+  return closedIds.length;
 }
 
 export async function restoreArchivedTab(id: string): Promise<boolean> {

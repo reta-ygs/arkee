@@ -9,7 +9,8 @@ A lightweight Chrome Extension (Manifest V3) that upgrades Chrome's native **Ver
 1. **Command Palette (`Cmd+Shift+A` / `Ctrl+Shift+A`)**
    - Built directly into the extension popup — works everywhere, including `chrome://` pages and PDFs, with **no `<all_urls>` host permission**.
    - Fuzzy-search across open tabs, actions, and archived tabs (`↑`/`↓` or `Ctrl+P`/`Ctrl+N`, `Enter` to run).
-   - Scope filters: `>` Actions, `@` Open Tabs, `#` Archive.
+   - Matching open tabs always come first. Use `>` for actions, `@` for tabs and optional history, or `#` for archives.
+   - Click **履歴 OFF** and grant access to include Chrome history in regular and `@` searches. Select a **History** result to open it in a new tab. Click **履歴 ON** to revoke access.
    - Tab Group actions: `Create New Tab Group` (or inline `new <name>`), `Add Tab to Group`, `Remove Tab from Group`, `Sleep Group`, `Collapse/Expand Group`.
    - Cross-window tab & group pulling: press **`Shift+Enter`** on an `Other Win` tab (or run `Pull Tab Here` / `Pull Group Here`) to bring tabs or entire tab groups into the current window.
 2. **Tab Group Home URL & Sleep (`Cmd+Shift+R` / `Ctrl+Shift+R`)**
@@ -49,6 +50,7 @@ Default shortcuts (customizable at `chrome://extensions/shortcuts`):
 
 Arkee follows a strict minimal-permission design and does **not** request `<all_urls>`:
 
+- `history` (optional) lets the popup search Chrome history locally while you type. Arkee does not store search results.
 - `tabs`, `tabGroups`: Manage tabs, groups, discarding, and cross-window moves.
 - `storage`, `alarms`: Store settings/archive/home URLs locally and schedule Auto-Archive.
 - `offscreen`, `clipboardWrite`: Copy cleaned URLs reliably from the MV3 service worker.

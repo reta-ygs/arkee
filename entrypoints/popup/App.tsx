@@ -87,7 +87,7 @@ export default function App() {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [archiveQuery, setArchiveQuery] = useState('');
   const [status, setStatus] = useState<{
     text: string;
@@ -159,7 +159,7 @@ export default function App() {
       if (historyEnabled) await chrome.permissions.remove(permission);
       else await chrome.permissions.request(permission);
       setHistoryEnabled(await chrome.permissions.contains(permission));
-      setSelectedIndex(0);
+      setSelectedId(null);
       paletteInputRef.current?.focus();
     } catch {
       showStatus('Chrome の履歴の権限を変更できませんでした', 'err');
@@ -175,6 +175,10 @@ export default function App() {
     );
   }, [state, isPaletteMode, paletteQuery, historyResults, historyQuery]);
 
+  const selectedIndex = Math.max(
+    0,
+    paletteItems.findIndex((item) => item.id === selectedId),
+  );
   useEffect(() => {
     if (selectedIndex >= 0) {
       selectedItemRef.current?.scrollIntoView({ block: 'nearest' });
@@ -596,9 +600,11 @@ export default function App() {
       e.preventDefault();
       if (!isPaletteMode) {
         setPaletteOpen(true);
-        setSelectedIndex(0);
+        setSelectedId(null);
       } else if (paletteItems.length > 0) {
-        setSelectedIndex((prev) => (prev + 1) % paletteItems.length);
+        setSelectedId(
+          paletteItems[(selectedIndex + 1) % paletteItems.length]?.id ?? null,
+        );
       }
       return;
     }
@@ -606,8 +612,9 @@ export default function App() {
     if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) {
       e.preventDefault();
       if (isPaletteMode && paletteItems.length > 0) {
-        setSelectedIndex(
-          (prev) => (prev - 1 + paletteItems.length) % paletteItems.length,
+        setSelectedId(
+          paletteItems[(selectedIndex - 1 + paletteItems.length) % paletteItems.length]
+            ?.id ?? null,
         );
       }
       return;
@@ -645,7 +652,7 @@ export default function App() {
               value={paletteQuery}
               onChange={(e) => {
                 setPaletteQuery(e.target.value);
-                setSelectedIndex(0);
+                setSelectedId(null);
               }}
               onKeyDown={handlePaletteKeyDown}
               placeholder={
@@ -677,7 +684,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setPaletteQuery('> ');
-                setSelectedIndex(0);
+                setSelectedId(null);
                 setPaletteOpen(true);
                 paletteInputRef.current?.focus();
               }}
@@ -689,7 +696,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setPaletteQuery('@ ');
-                setSelectedIndex(0);
+                setSelectedId(null);
                 setPaletteOpen(true);
                 paletteInputRef.current?.focus();
               }}
@@ -701,7 +708,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setPaletteQuery('# ');
-                setSelectedIndex(0);
+                setSelectedId(null);
                 setPaletteOpen(true);
                 paletteInputRef.current?.focus();
               }}
@@ -762,7 +769,7 @@ export default function App() {
                   >
                     <button
                       type="button"
-                      onMouseEnter={() => setSelectedIndex(idx)}
+                      onMouseMove={() => setSelectedId(item.id)}
                       onClick={() => void executePaletteItem(item)}
                       className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                     >

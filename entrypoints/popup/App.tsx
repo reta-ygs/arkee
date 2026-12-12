@@ -25,7 +25,11 @@ import {
   useState,
 } from 'react';
 import { searchArchivedTabs } from '../../lib/auto-archive';
-import { buildPaletteItems, type PaletteItem } from '../../lib/command-palette';
+import {
+  buildPaletteItems,
+  historySearchText,
+  type PaletteItem,
+} from '../../lib/command-palette';
 import { GITHUB_ORIGIN_PERMISSION, hasGitHubHostPermission } from '../../lib/github';
 import type {
   CopyResult,
@@ -83,13 +87,18 @@ export default function App() {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [archiveQuery, setArchiveQuery] = useState('');
   const [status, setStatus] = useState<{
     text: string;
     tone: 'ok' | 'err' | 'info';
   } | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [historyEnabled, setHistoryEnabled] = useState(false);
+  const [historyResults, setHistoryResults] = useState<{
+    query: string;
+    items: chrome.history.HistoryItem[];
+  } | null>(null);
   const [githubPermitted, setGithubPermitted] = useState(false);
 
   const paletteInputRef = useRef<HTMLInputElement>(null);
@@ -103,24 +112,73 @@ export default function App() {
 
   useEffect(() => {
     void loadState();
+    void chrome.permissions
+      .contains({ permissions: ['history'] })
+      .then(setHistoryEnabled);
     void hasGitHubHostPermission().then(setGithubPermitted);
     paletteInputRef.current?.focus();
   }, [loadState]);
 
-  const showStatus = (text: string, tone: 'ok' | 'err' | 'info' = 'ok') => {
+  const showStatus = useCallback((text: string, tone: 'ok' | 'err' | 'info' = 'ok') => {
     setStatus({ text, tone });
     window.setTimeout(() => {
       setStatus((prev) => (prev?.text === text ? null : prev));
     }, 3500);
-  };
+  }, []);
 
   const isPaletteMode = !creatingGroup && (paletteOpen || paletteQuery.trim().length > 0);
 
+  const historyQuery =
+    isPaletteMode && historyEnabled ? historySearchText(paletteQuery) : '';
+
+  useEffect(() => {
+    setHistoryResults(null);
+    if (!historyQuery) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const items = await chrome.history.search({
+          text: historyQuery,
+          startTime: 0,
+          maxResults: 50,
+        });
+        if (!cancelled) setHistoryResults({ query: historyQuery, items });
+      } catch {
+        if (!cancelled) showStatus('Chrome の履歴を検索できませんでした', 'err');
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [historyQuery, showStatus]);
+
+  const toggleHistory = async () => {
+    const permission: chrome.permissions.Permissions = { permissions: ['history'] };
+    try {
+      if (historyEnabled) await chrome.permissions.remove(permission);
+      else await chrome.permissions.request(permission);
+      setHistoryEnabled(await chrome.permissions.contains(permission));
+      setSelectedId(null);
+      paletteInputRef.current?.focus();
+    } catch {
+      showStatus('Chrome の履歴の権限を変更できませんでした', 'err');
+    }
+  };
+
   const paletteItems = useMemo(() => {
     if (!state || !isPaletteMode) return [];
-    return buildPaletteItems(state, paletteQuery);
-  }, [state, isPaletteMode, paletteQuery]);
+    return buildPaletteItems(
+      state,
+      paletteQuery,
+      historyResults?.query === historyQuery ? historyResults.items : [],
+    );
+  }, [state, isPaletteMode, paletteQuery, historyResults, historyQuery]);
 
+  const selectedIndex = Math.max(
+    0,
+    paletteItems.findIndex((item) => item.id === selectedId),
+  );
   useEffect(() => {
     if (selectedIndex >= 0) {
       selectedItemRef.current?.scrollIntoView({ block: 'nearest' });
@@ -542,9 +600,11 @@ export default function App() {
       e.preventDefault();
       if (!isPaletteMode) {
         setPaletteOpen(true);
-        setSelectedIndex(0);
+        setSelectedId(null);
       } else if (paletteItems.length > 0) {
-        setSelectedIndex((prev) => (prev + 1) % paletteItems.length);
+        setSelectedId(
+          paletteItems[(selectedIndex + 1) % paletteItems.length]?.id ?? null,
+        );
       }
       return;
     }
@@ -552,8 +612,9 @@ export default function App() {
     if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) {
       e.preventDefault();
       if (isPaletteMode && paletteItems.length > 0) {
-        setSelectedIndex(
-          (prev) => (prev - 1 + paletteItems.length) % paletteItems.length,
+        setSelectedId(
+          paletteItems[(selectedIndex - 1 + paletteItems.length) % paletteItems.length]
+            ?.id ?? null,
         );
       }
       return;
@@ -591,7 +652,7 @@ export default function App() {
               value={paletteQuery}
               onChange={(e) => {
                 setPaletteQuery(e.target.value);
-                setSelectedIndex(0);
+                setSelectedId(null);
               }}
               onKeyDown={handlePaletteKeyDown}
               placeholder={
@@ -623,6 +684,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setPaletteQuery('> ');
+                setSelectedId(null);
                 setPaletteOpen(true);
                 paletteInputRef.current?.focus();
               }}
@@ -634,6 +696,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setPaletteQuery('@ ');
+                setSelectedId(null);
                 setPaletteOpen(true);
                 paletteInputRef.current?.focus();
               }}
@@ -645,12 +708,22 @@ export default function App() {
               type="button"
               onClick={() => {
                 setPaletteQuery('# ');
+                setSelectedId(null);
                 setPaletteOpen(true);
                 paletteInputRef.current?.focus();
               }}
               className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700"
             >
               # Archive
+            </button>
+            <button
+              type="button"
+              aria-pressed={historyEnabled}
+              title="通常検索と @ Tabs の検索に Chrome の履歴を含める"
+              onClick={toggleHistory}
+              className="rounded bg-slate-800/80 px-1.5 py-0.5 text-slate-300 hover:bg-slate-700 aria-pressed:bg-indigo-700 aria-pressed:text-white"
+            >
+              履歴 {historyEnabled ? 'ON' : 'OFF'}
             </button>
           </div>
           <span className="text-[10px] text-slate-500">↑↓ 選択 · ↵ 実行</span>
@@ -696,7 +769,7 @@ export default function App() {
                   >
                     <button
                       type="button"
-                      onMouseEnter={() => setSelectedIndex(idx)}
+                      onMouseMove={() => setSelectedId(item.id)}
                       onClick={() => void executePaletteItem(item)}
                       className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                     >

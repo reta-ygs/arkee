@@ -20,6 +20,7 @@ export default defineConfig({
       'activeTab',
       'scripting',
     ],
+    optional_permissions: ['history'],
     optional_host_permissions: [
       'https://api.openai.com/*',
       'https://generativelanguage.googleapis.com/*',

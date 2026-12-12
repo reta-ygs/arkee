@@ -72,13 +72,12 @@ function scoreMatch(item: PaletteItem, terms: string[]): number {
   else if (title.includes(joined)) score += 35;
 
   if (item.kind === 'action') score += 9;
-  else if (item.kind === 'tab') score += 8;
   else if (item.kind === 'archive') score += 2;
 
   return score;
 }
 
-export function buildPaletteItems(state: PopupState, rawQuery: string): PaletteItem[] {
+function parseQuery(rawQuery: string) {
   const trimmed = rawQuery.trim();
   let scope: 'all' | 'action' | 'tab' | 'archive' = 'all';
   let searchText = trimmed;
@@ -94,6 +93,20 @@ export function buildPaletteItems(state: PopupState, rawQuery: string): PaletteI
     searchText = trimmed.slice(1).trim();
   }
 
+  return { scope, searchText };
+}
+
+export function historySearchText(rawQuery: string): string {
+  const { scope, searchText } = parseQuery(rawQuery);
+  return scope === 'all' || scope === 'tab' ? searchText : '';
+}
+
+export function buildPaletteItems(
+  state: PopupState,
+  rawQuery: string,
+  history: chrome.history.HistoryItem[] = [],
+): PaletteItem[] {
+  const { scope, searchText } = parseQuery(rawQuery);
   const inlineGroupName = extractInlineNewGroupName(searchText);
 
   const actions: PaletteItem[] = [
@@ -309,7 +322,26 @@ export function buildPaletteItems(state: PopupState, rawQuery: string): PaletteI
         ? tabs
         : scope === 'archive'
           ? archives
-          : [...actions, ...tabs, ...archives];
+          : [...tabs, ...actions, ...archives];
+
+  if (history.length && searchText && (scope === 'all' || scope === 'tab')) {
+    const seen = new Set(state.openTabs.map((tab) => tab.url));
+    if (scope === 'all') {
+      for (const archive of state.archivedTabs) seen.add(archive.url);
+    }
+    for (const { url, title, id } of history) {
+      if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+      seen.add(url);
+      pool.push({
+        id: `history:${id}`,
+        kind: 'open-url',
+        title: title || url,
+        subtitle: url,
+        badge: 'History',
+        targetUrl: url,
+      });
+    }
+  }
 
   const terms = searchText.toLowerCase().split(/\s+/).filter(Boolean);
 
@@ -326,7 +358,11 @@ export function buildPaletteItems(state: PopupState, rawQuery: string): PaletteI
             : scoreMatch(item, terms),
       }))
       .filter((entry) => entry.score >= 0)
-      .sort((a, b) => b.score - a.score)
+      .sort(
+        (a, b) =>
+          Number(b.item.kind === 'tab') - Number(a.item.kind === 'tab') ||
+          b.score - a.score,
+      )
       .map((entry) => entry.item)
       .slice(0, 25);
   }

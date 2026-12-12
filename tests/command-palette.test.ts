@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildPaletteItems } from '../lib/command-palette';
+import { buildPaletteItems, historySearchText } from '../lib/command-palette';
 import { DEFAULT_SETTINGS, type PopupState } from '../lib/types';
 
 const sampleState: PopupState = {
@@ -119,5 +119,54 @@ describe('buildPaletteItems', () => {
     const pullActions = buildPaletteItems(sampleState, '> pull');
     expect(pullActions.some((i) => i.actionId === 'pull-tab:11')).toBe(true);
     expect(pullActions.some((i) => i.actionId === 'pull-group:99')).toBe(true);
+  });
+});
+
+describe('palette ranking and history', () => {
+  const history = [
+    { id: '1', title: 'Dev', url: 'https://example.org/dev' },
+    { id: '2', title: 'Dev', url: 'https://github.com/pulls' },
+    { id: '3', title: 'WXT Guide', url: 'https://wxt.dev/guide' },
+    { id: '4', title: 'Dev', url: 'chrome://settings' },
+    { id: '5', title: 'Dev', url: 'https://example.org/dev' },
+  ];
+
+  it('puts tabs before group actions and exact history matches', () => {
+    expect(
+      buildPaletteItems(sampleState, '')
+        .slice(0, 2)
+        .map((i) => i.id),
+    ).toEqual(['tab:10', 'tab:11']);
+    const results = buildPaletteItems(sampleState, 'Dev', history);
+    expect(results[0]?.id).toBe('tab:10');
+    expect(results.some((i) => i.actionId === 'add-to-group:1')).toBe(true);
+    expect(results.filter((i) => i.badge === 'History').map((i) => i.id)).toEqual([
+      'history:1',
+    ]);
+    expect(buildPaletteItems(sampleState, 'linear.app')[0]?.id).toBe('tab:11');
+  });
+
+  it('opens history URLs and prefers a matching archive in default search', () => {
+    expect(buildPaletteItems(sampleState, '@ dev', history)[1]).toMatchObject({
+      kind: 'open-url',
+      badge: 'History',
+      targetUrl: 'https://example.org/dev',
+    });
+    expect(buildPaletteItems(sampleState, 'wxt', history).map((i) => i.kind)).toEqual([
+      'archive',
+      'open-url',
+    ]);
+    expect(buildPaletteItems(sampleState, '@ wxt', history)[0]?.badge).toBe('History');
+  });
+
+  it('only queries history for nonempty default and tab searches', () => {
+    expect(historySearchText(' @ dev ')).toBe('dev');
+    expect(historySearchText(' dev ')).toBe('dev');
+    for (const query of ['', ' @ ', '# wxt', '> dev']) {
+      expect(historySearchText(query)).toBe('');
+      expect(buildPaletteItems(sampleState, query, history)).toEqual(
+        buildPaletteItems(sampleState, query),
+      );
+    }
   });
 });
